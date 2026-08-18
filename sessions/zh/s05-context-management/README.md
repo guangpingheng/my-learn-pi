@@ -61,6 +61,8 @@ const manager = new ContextManager({
 
 callback 收到本次移除的原始消息，返回的字符串会作为新的 `system` message 插入原有 system instructions 之后。摘要本身也计入预算；如果加入摘要后仍超限，则返回 typed context error，而不是静默超出预算。
 
+如果摘要加入后暂时超限，管理器会继续移除下一组可安全移除的历史，再用完整的已移除历史重新请求摘要。只有没有更多可移除历史时，才会报告摘要过长。如果剩余历史包含缺少配对结果的 assistant tool call 或孤立 tool result，则错误的 `reason` 是 `"uncompactable-tool-group"`，不会误报成受保护消息超限。
+
 ## 运行
 
 ```bash

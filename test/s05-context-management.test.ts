@@ -99,6 +99,80 @@ describe("S05 context budgeting", () => {
     });
   });
 
+  it("removes more history when the first summary still exceeds the budget", async () => {
+    const secondAssistant: Message = {
+      role: "assistant",
+      content: "我继续调用工具。",
+      toolCalls: [{ id: "call-second", name: "clock", arguments: "{}" }],
+    };
+    const secondTool: Message = {
+      role: "tool",
+      toolCallId: "call-second",
+      content: "12:01",
+    };
+    const secondUser: Message = {
+      role: "user",
+      content: "再读取一次。",
+    };
+    const summary = "历史工具结果已压缩。";
+    const messages = [
+      system,
+      oldUser,
+      oldAssistant,
+      oldTool,
+      secondUser,
+      secondAssistant,
+      secondTool,
+      newestUser,
+    ];
+    const budget = estimateTokens([
+      system,
+      oldUser,
+      secondUser,
+      secondAssistant,
+      secondTool,
+      newestUser,
+    ]);
+    const manager = new ContextManager({
+      summarizer: async () => summary,
+    });
+
+    await expect(manager.prepare(messages, budget)).resolves.toEqual({
+      messages: [
+        system,
+        { role: "system", content: summary },
+        oldUser,
+        secondUser,
+        newestUser,
+      ],
+      estimatedTokens: estimateTokens([
+        system,
+        { role: "system", content: summary },
+        oldUser,
+        secondUser,
+        newestUser,
+      ]),
+      compacted: true,
+      removedMessageIds: ["call-old", "call-second"],
+    });
+  });
+
+  it("reports an incomplete tool group instead of protected overflow", async () => {
+    const incompleteAssistant: Message = {
+      role: "assistant",
+      content: "工具结果尚未返回。",
+      toolCalls: [{ id: "call-missing", name: "clock", arguments: "{}" }],
+    };
+    const messages = [system, incompleteAssistant, newestUser];
+
+    await expect(
+      new ContextManager().prepare(messages, estimateTokens([system, newestUser])),
+    ).rejects.toMatchObject({
+      code: "context-budget-exceeded",
+      reason: "uncompactable-tool-group",
+    });
+  });
+
   it("rejects a system prompt that cannot fit in the budget", async () => {
     const manager = new ContextManager();
     const impossibleSystem: Message = {
