@@ -53,17 +53,12 @@ export async function searchFiles(
   const matches: SearchMatch[] = [];
   const needle =
     input.caseSensitive === false ? input.query.toLocaleLowerCase() : input.query;
-  let truncated = listed.truncated;
 
   for (const path of listed.files) {
-    if (matches.length >= maxResults) {
-      return { matches, truncated: true };
-    }
     const result = await readFile(
       { path, maxBytes: input.maxBytesPerFile ?? DEFAULT_MAX_SEARCH_FILE_BYTES },
       context,
     );
-    truncated ||= result.truncated;
     const lines = result.content.split("\n");
     for (const [lineIndex, text] of lines.entries()) {
       const haystack = input.caseSensitive === false ? text.toLocaleLowerCase() : text;
@@ -73,15 +68,16 @@ export async function searchFiles(
         if (found < 0) {
           break;
         }
-        matches.push({ path, line: lineIndex + 1, column: found + 1, text });
-        if (matches.length >= maxResults) {
+        if (matches.length < maxResults) {
+          matches.push({ path, line: lineIndex + 1, column: found + 1, text });
+        } else {
           return { matches, truncated: true };
         }
         offset = found + Math.max(needle.length, 1);
       }
     }
   }
-  return { matches, truncated };
+  return { matches, truncated: false };
 }
 
 export const searchFilesTool: ToolDefinition<SearchFilesInput> = {

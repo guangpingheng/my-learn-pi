@@ -7,6 +7,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { performance } from "node:perf_hooks";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
@@ -132,7 +133,7 @@ describe("S06 file tools", () => {
         { path: "note.txt", content: "after", expectedContent: "wrong" },
         context,
       ),
-    ).rejects.toThrow(/changed|conflict|expected/i);
+    ).rejects.toMatchObject({ code: "write-conflict" });
     await expect(
       writeFileAtomically(
         { path: "note.txt", content: "after", expectedContent: "before" },
@@ -140,6 +141,47 @@ describe("S06 file tools", () => {
       ),
     ).resolves.toMatchObject({ path: "note.txt", bytes: 5 });
     await expect(readText(join(root, "note.txt"), "utf8")).resolves.toBe("after");
+  });
+
+  it("marks list and search results truncated only when another item exists", async () => {
+    const { root, context } = await workspace();
+    await writeFile(join(root, "one.txt"), "needle\n", "utf8");
+
+    await expect(listFiles({ maxResults: 1 }, context)).resolves.toEqual({
+      files: ["one.txt"],
+      truncated: false,
+    });
+    await expect(
+      searchFiles({ query: "needle", maxResults: 1 }, context),
+    ).resolves.toMatchObject({
+      matches: [{ path: "one.txt" }],
+      truncated: false,
+    });
+
+    await writeFile(join(root, "two.txt"), "needle\n", "utf8");
+    await expect(listFiles({ maxResults: 1 }, context)).resolves.toMatchObject({
+      files: ["one.txt"],
+      truncated: true,
+    });
+    await expect(
+      searchFiles({ query: "needle", maxResults: 1 }, context),
+    ).resolves.toMatchObject({
+      matches: [{ path: "one.txt" }],
+      truncated: true,
+    });
+  });
+
+  it("rejects oversized expected-content comparisons without reading them unboundedly", async () => {
+    const { root, context } = await workspace();
+    const oversized = "x".repeat(64 * 1024 + 1);
+    await writeFile(join(root, "large.txt"), oversized, "utf8");
+
+    await expect(
+      writeFileAtomically(
+        { path: "large.txt", content: "replacement", expectedContent: oversized },
+        context,
+      ),
+    ).rejects.toMatchObject({ code: "comparison-too-large" });
   });
 });
 
@@ -193,5 +235,29 @@ describe("S06 command tool", () => {
     controller.abort();
 
     await expect(command).resolves.toMatchObject({ timedOut: false, exitCode: null });
+  });
+
+  it("force-kills a cancelled child that ignores SIGTERM", async () => {
+    const controller = new AbortController();
+    const { root } = await workspace();
+    const context: ToolExecutionContext = {
+      workspaceRoot: root,
+      signal: controller.signal,
+      requestId: "force-cancel-test",
+    };
+    const started = performance.now();
+    const command = runCommand(
+      {
+        command: process.execPath,
+        args: ["-e", "process.on('SIGTERM', () => {}); setTimeout(() => {}, 1000)"],
+        timeoutMs: 5000,
+      },
+      context,
+    );
+    setTimeout(() => controller.abort(), 100);
+
+    const result = await command;
+    expect(result).toMatchObject({ timedOut: false, exitCode: null });
+    expect(performance.now() - started).toBeLessThan(800);
   });
 });

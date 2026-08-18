@@ -11,6 +11,7 @@ export const DEFAULT_COMMAND_TIMEOUT_MS = 10_000;
 export const MAX_COMMAND_TIMEOUT_MS = 120_000;
 export const DEFAULT_MAX_OUTPUT_BYTES = 64 * 1024;
 export const MAX_OUTPUT_BYTES = 1024 * 1024;
+export const FORCE_KILL_DELAY_MS = 100;
 
 export interface RunCommandInput {
   command: string | string[];
@@ -129,16 +130,19 @@ export async function runCommand(
       shell: input.shell ?? false,
       stdio: ["ignore", "pipe", "pipe"],
     });
-    const abort = (): void => {
+    const terminate = (): void => {
       child.kill("SIGTERM");
+      if (!timers.forceKill) {
+        timers.forceKill = setTimeout(() => {
+          child.kill("SIGKILL");
+        }, FORCE_KILL_DELAY_MS);
+      }
     };
+    const abort = (): void => terminate();
     context.signal.addEventListener("abort", abort, { once: true });
     timers.timeout = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGTERM");
-      timers.forceKill = setTimeout(() => {
-        child.kill("SIGKILL");
-      }, 100);
+      terminate();
     }, timeoutMs);
     child.stdout?.on("data", (chunk: Buffer) => {
       if (stdoutBytes < maxOutputBytes) {
@@ -166,6 +170,9 @@ export async function runCommand(
     child.once("close", (code: number | null) => {
       finish(code);
     });
+    if (context.signal.aborted) {
+      abort();
+    }
   });
 }
 

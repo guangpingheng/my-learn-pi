@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { chmod, mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
+import { chmod, mkdir, open, rename, stat, unlink } from "node:fs/promises";
 import { dirname, join, basename } from "node:path";
 
 import type {
   ToolDefinition,
   ToolExecutionContext,
 } from "../s03-tool-use/tool-registry.js";
+import { DEFAULT_MAX_READ_BYTES } from "./read-file.js";
 import { WorkspaceGuard } from "./workspace-guard.js";
 
 export const MAX_WRITE_BYTES = 1024 * 1024;
@@ -21,6 +22,44 @@ export interface WriteFileResult {
   path: string;
   bytes: number;
   created: boolean;
+}
+
+export type WriteFileErrorCode = "write-conflict" | "comparison-too-large";
+
+export class WriteFileError extends Error {
+  public constructor(
+    message: string,
+    public readonly code: WriteFileErrorCode,
+  ) {
+    super(message);
+    this.name = "WriteFileError";
+  }
+}
+
+async function readExpectedContent(path: string, maxBytes: number): Promise<string> {
+  const handle = await open(path, "r");
+  try {
+    const buffer = Buffer.alloc(maxBytes + 1);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    if (bytesRead > maxBytes) {
+      throw new WriteFileError(
+        `expected-content comparison exceeds the ${maxBytes}-byte read limit`,
+        "comparison-too-large",
+      );
+    }
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(
+        buffer.subarray(0, bytesRead),
+      );
+    } catch {
+      throw new WriteFileError(
+        "existing file is not valid UTF-8 for expected-content comparison",
+        "write-conflict",
+      );
+    }
+  } finally {
+    await handle.close();
+  }
 }
 
 export async function writeFileAtomically(
@@ -44,11 +83,27 @@ export async function writeFileAtomically(
   );
   if (input.expectedContent !== undefined) {
     if (!existing) {
-      throw new Error("write conflict: expected existing content");
+      throw new WriteFileError(
+        "write conflict: expected existing content",
+        "write-conflict",
+      );
     }
-    const current = await readFile(resolved, "utf8");
+    const details = await stat(resolved);
+    if (
+      details.size > DEFAULT_MAX_READ_BYTES ||
+      Buffer.byteLength(input.expectedContent, "utf8") > DEFAULT_MAX_READ_BYTES
+    ) {
+      throw new WriteFileError(
+        `expected-content comparison exceeds the ${DEFAULT_MAX_READ_BYTES}-byte read limit`,
+        "comparison-too-large",
+      );
+    }
+    const current = await readExpectedContent(resolved, DEFAULT_MAX_READ_BYTES);
     if (current !== input.expectedContent) {
-      throw new Error("write conflict: file changed since it was read");
+      throw new WriteFileError(
+        "write conflict: file changed since it was read",
+        "write-conflict",
+      );
     }
   }
 

@@ -55,13 +55,8 @@ export async function listFiles(
   const start = await guard.assertCommandCwd(input.path ?? ".");
   const ignores = new IgnoreRules();
   const files: string[] = [];
-  let truncated = false;
 
-  const walk = async (directory: string, depth: number): Promise<void> => {
-    if (files.length >= maxResults) {
-      truncated = true;
-      return;
-    }
+  const walk = async (directory: string, depth: number): Promise<boolean> => {
     const entries = (await readdir(directory, { withFileTypes: true })).sort((a, b) =>
       a.name.localeCompare(b.name),
     );
@@ -76,32 +71,32 @@ export async function listFiles(
       }
       if (entry.isDirectory()) {
         if (depth < maxDepth) {
-          await walk(absolute, depth + 1);
+          const foundAdditional = await walk(absolute, depth + 1);
+          if (foundAdditional) {
+            return true;
+          }
         }
         continue;
       }
       if (!entry.isFile()) {
         continue;
       }
-      if (files.length >= maxResults) {
-        truncated = true;
-        return;
-      }
       try {
         await guard.assertReadable(relativeName);
       } catch {
         continue;
       }
-      files.push(relativeName);
-      if (files.length >= maxResults) {
-        truncated = true;
-        return;
+      if (files.length < maxResults) {
+        files.push(relativeName);
+      } else {
+        return true;
       }
     }
+    return false;
   };
 
   await lstat(start);
-  await walk(start, 0);
+  const truncated = await walk(start, 0);
   return { files, truncated };
 }
 
