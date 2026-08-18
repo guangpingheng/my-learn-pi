@@ -1,0 +1,46 @@
+# Pi TUI Source Map
+
+本仓库 S09 使用 `@earendil-works/pi-tui@0.84.2`。包的 `package.json` 声明：
+
+- `main`: `dist/index.js`
+- `types`: `dist/index.d.ts`
+- repository: `https://github.com/earendil-works/pi.git`
+- repository directory: `packages/tui`
+
+安装包中的 declaration source map 把 `dist/index.d.ts` 指回 `../src/index.ts`。下面的路径按官方仓库的 `packages/tui/src` 组织，链接使用仓库默认分支，具体版本以本项目锁定的 npm 包为准。
+
+## Entry Points
+
+| 本章关注的 API | Pi 源码入口 | 作用 |
+| --- | --- | --- |
+| `TUI`、`Component`、`Container` | [`packages/tui/src/tui.ts`](https://github.com/earendil-works/pi/tree/main/packages/tui/src/tui.ts) | 组件契约、组件树、焦点、输入监听、render 请求和 stop 生命周期 |
+| `TuiMainScreen` | [`packages/tui/src/tui-main-screen.ts`](https://github.com/earendil-works/pi/tree/main/packages/tui/src/tui-main-screen.ts) | 主终端屏幕的差分渲染和 scrollback 行为 |
+| `TuiAltScreen` | [`packages/tui/src/tui-alt-screen.ts`](https://github.com/earendil-works/pi/tree/main/packages/tui/src/tui-alt-screen.ts) | 备用屏幕 viewport、布局和应用自有滚动 |
+| `ProcessTerminal`、`Terminal` | [`packages/tui/src/terminal.ts`](https://github.com/earendil-works/pi/tree/main/packages/tui/src/terminal.ts) | stdin/stdout、raw mode、resize、光标与终端恢复 |
+| `Text`、`Input` | [`packages/tui/src/components/text.ts`](https://github.com/earendil-works/pi/tree/main/packages/tui/src/components/text.ts)、[`components/input.ts`](https://github.com/earendil-works/pi/tree/main/packages/tui/src/components/input.ts) | 文本组件和可聚焦的行编辑组件 |
+| `Key`、`matchesKey` | [`packages/tui/src/keys.ts`](https://github.com/earendil-works/pi/tree/main/packages/tui/src/keys.ts) | 将原始终端输入识别为 Ctrl-C、Enter 等键 |
+| 包的 re-export surface | [`packages/tui/src/index.ts`](https://github.com/earendil-works/pi/tree/main/packages/tui/src/index.ts) | 对外暴露组件、TUI、终端和工具函数 |
+
+官方 README 也明确展示了典型生命周期：创建 `ProcessTerminal`，创建 `TuiMainScreen`，添加组件，设置焦点，调用 `start()`，最后调用 `stop()`。S09 的 compile-only probe 只用这些公开导出验证版本兼容，随后已删除，不把探针混入教学运行时。
+
+## 本仓库的 Adapter Boundary
+
+```text
+ModelProvider / Agent Loop
+          │
+          │ StreamEvent
+          ▼
+sessions/zh/s09-pi-tui-events/pi-tui-adapter.ts
+          │  official imports and lifecycle calls only here
+          ▼
+@earendil-works/pi-tui
+```
+
+适配器暴露给本仓库的只有 `PiTuiHandle.consume()`、`prompt()` 和 `close()`。因此：
+
+- Agent Loop 不依赖 `TUI`、`Text`、`Input` 或 `ProcessTerminal` 类型。
+- 测试通过 mock `@earendil-works/pi-tui` 模块验证边界，不启动真实 stdin/raw mode。
+- 如果官方组件或渲染器改变，影响面首先被限制在 chapter-local adapter。
+- S11 可以复用同一个概念边界，但最终应用应在自己的 adapter 文件中组合审批和 diff 组件。
+
+这份 map 是导航，不是 Pi 源码复制。教程只实现事件协议到组件更新的原创翻译逻辑。
