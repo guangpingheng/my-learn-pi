@@ -4,17 +4,9 @@ import { Planner } from "./agent/planner.js";
 import type { ApprovalPolicy, ExtensionHost, ToolRegistry } from "./agent/task-loop.js";
 import { resolveConfig, type AppConfig, type ProjectConfig } from "./config/config.js";
 import { SessionManager } from "./session/session-manager.js";
-
-class EmptyToolRegistry implements ToolRegistry {
-  public schemas() {
-    return [];
-  }
-
-  public async execute(name: string): Promise<never> {
-    void name;
-    throw new Error(`No application tool registry is configured for "${name}"`);
-  }
-}
+import { ApprovalPolicy as FinalApprovalPolicy } from "./approvals/approval-policy.js";
+import { TerminalPrompter } from "./approvals/terminal-prompter.js";
+import { createFinalToolRegistry } from "./tools/tool-registry.js";
 
 export interface CreateAppOptions {
   config: AppConfig;
@@ -38,7 +30,8 @@ export interface MyPiApp {
 }
 
 export function createApp(options: CreateAppOptions): MyPiApp {
-  const registry = options.registry ?? new EmptyToolRegistry();
+  const registry =
+    options.registry ?? createFinalToolRegistry(options.config.workspaceRoot);
   const sessionManager =
     options.sessionManager ?? new SessionManager({ root: options.config.sessionRoot });
   const planner =
@@ -49,7 +42,13 @@ export function createApp(options: CreateAppOptions): MyPiApp {
     registry,
     planner,
     sessionManager,
-    approval: options.approval,
+    approval:
+      options.approval ??
+      new FinalApprovalPolicy({
+        mode: options.config.approvalMode,
+        runMode: options.config.runMode,
+        prompter: new TerminalPrompter(),
+      }),
     extensionHostFactory: options.extensionHostFactory,
     eventSinkFactory: options.eventSinkFactory,
   });
