@@ -1,0 +1,39 @@
+{
+  "name": "my-learn-pi",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A TypeScript learning repository for building a coding agent.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "format:check": "prettier --check \"**/*.{json,mjs,ts,tsx}\"",
+    "test": "vitest run",
+    "check": "npm run typecheck && npm run lint && npm run format:check",
+    "s01": "tsx sessions/zh/s01-agent-loop/main.ts",
+    "s02": "tsx sessions/zh/s02-openai-compatible/main.ts",
+    "s03": "tsx sessions/zh/s03-tool-use/main.ts",
+    "s04": "tsx sessions/zh/s04-sessions/main.ts",
+    "s05": "tsx sessions/zh/s05-context-management/main.ts",
+    "s06": "tsx sessions/zh/s06-coding-tools/main.ts",
+    "s07": "tsx sessions/zh/s07-extensions/main.ts",
+    "s08": "tsx sessions/zh/s08-minimal-tui/main.ts",
+    "s09": "tsx sessions/zh/s09-pi-tui-events/main.ts",
+    "s10": "tsx sessions/zh/s10-resilience/main.ts",
+    "s11": "tsx sessions/zh/s11-production-coding-agent/main.ts",
+    "smoke": "npm run typecheck && npm test"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.33.0",
+    "@types/node": "^22.15.0",
+    "eslint": "^9.33.0",
+    "prettier": "^3.6.2",
+    "tsx": "^4.20.3",
+    "typescript": "^5.9.2",
+    "typescript-eslint": "^8.39.0",
+    "vitest": "^3.2.4"
+  }
+}
