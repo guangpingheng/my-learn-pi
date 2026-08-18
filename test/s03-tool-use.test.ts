@@ -140,6 +140,17 @@ describe("S03 ToolRegistry", () => {
     }
   });
 
+  it("rejects schemas whose type is inherited instead of own", () => {
+    const inheritedParameters = Object.create({ type: "object" }) as ToolDefinition<{
+      value: number;
+    }>["parameters"];
+    const registry = new ToolRegistry();
+
+    expect(() =>
+      registry.register(definition({ parameters: inheritedParameters })),
+    ).toThrow(InvalidToolSchemaError);
+  });
+
   it("rejects an unknown tool with a typed error", async () => {
     const registry = new ToolRegistry();
 

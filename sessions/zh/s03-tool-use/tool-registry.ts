@@ -46,6 +46,14 @@ function isObject(value: unknown): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isPlainJsonObject(value: unknown): value is JsonObject {
+  if (!isObject(value)) {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
 const supportedSchemaTypes = new Set([
   "object",
   "array",
@@ -94,8 +102,8 @@ function validateSchemaDefinition(
   schemaValue: unknown,
   path: string,
 ): string | undefined {
-  if (!isObject(schemaValue)) {
-    return `${path}: schema must be an object`;
+  if (!isPlainJsonObject(schemaValue)) {
+    return `${path}: schema must be a plain object`;
   }
 
   const unsupportedKeyword = Object.keys(schemaValue)
@@ -103,6 +111,16 @@ function validateSchemaDefinition(
     .sort()[0];
   if (unsupportedKeyword !== undefined) {
     return `${path}.${unsupportedKeyword}: unsupported schema keyword`;
+  }
+
+  for (const keyword of supportedSchemaKeywords) {
+    if (keyword in schemaValue && !Object.hasOwn(schemaValue, keyword)) {
+      return `${path}.${keyword}: must be an own property`;
+    }
+  }
+
+  if (!Object.hasOwn(schemaValue, "type")) {
+    return `${path}.type: must be an own property`;
   }
 
   const schemaType = schemaValue.type;
@@ -122,7 +140,7 @@ function validateSchemaDefinition(
   }
 
   if (schemaValue.properties !== undefined) {
-    if (!isObject(schemaValue.properties)) {
+    if (!isPlainJsonObject(schemaValue.properties)) {
       return `${path}.properties: must be an object`;
     }
     for (const key of Object.keys(schemaValue.properties).sort()) {
