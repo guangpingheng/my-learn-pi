@@ -1,3 +1,5 @@
+import type { JsonValue } from "./messages.js";
+
 export type StreamEvent =
   | TextDeltaEvent
   | ToolCallEvent
@@ -27,6 +29,7 @@ export interface ToolResultEvent {
   id: string;
   result: string;
   isError?: boolean;
+  metadata?: Record<string, JsonValue>;
 }
 
 export interface UsageEvent {

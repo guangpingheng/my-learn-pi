@@ -24,3 +24,10 @@ export class BudgetExceededError extends ResilienceError {
     this.name = "BudgetExceededError";
   }
 }
+
+export class OperationTimeoutError extends ResilienceError {
+  public constructor(public readonly timeoutMs: number) {
+    super(`Operation timed out after ${timeoutMs}ms`, "timeout");
+    this.name = "OperationTimeoutError";
+  }
+}

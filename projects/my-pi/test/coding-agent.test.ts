@@ -274,10 +274,286 @@ describe("my-pi coding agent", () => {
           event.type === "text-delta" && event.text.includes('"remainingFailures":[]'),
       ),
     ).toBe(true);
+    expect(published).toContainEqual(
+      expect.objectContaining({
+        type: "tool-result",
+        id: "test-1",
+        metadata: { kind: "test-failure", exitCode: 1 },
+      }),
+    );
+    expect(provider.requests[5]?.messages.at(-1)).toMatchObject({
+      role: "tool",
+      toolCallId: "test-2",
+      metadata: { kind: "test-success", exitCode: 0 },
+    });
     expect(published.at(-1)).toEqual({ type: "done", reason: "completed" });
 
     const session = await app.sessionManager.startOrResume("e2e");
     const persisted = await session.events();
     expect(persisted).toEqual(published);
+    expect(persisted).toContainEqual(
+      expect.objectContaining({
+        type: "tool-result",
+        id: "test-1",
+        metadata: { kind: "test-failure", exitCode: 1 },
+      }),
+    );
+  });
+
+  it("reports unrepaired test diagnostics as a failed terminal result", async () => {
+    const workspaceRoot = await mkdtemp(join(tmpdir(), "my-pi-failed-test-"));
+    const sessionRoot = await mkdtemp(join(tmpdir(), "my-pi-failed-test-sessions-"));
+    roots.push(workspaceRoot, sessionRoot);
+    const provider = new ScriptedProvider([
+      response(
+        {
+          type: "tool-call",
+          id: "test-failure",
+          name: "run_command",
+          arguments: JSON.stringify({ command: "npm test" }),
+        },
+        { type: "done", reason: "tool_calls" },
+      ),
+      response(
+        { type: "text-delta", text: "无法修复" },
+        { type: "done", reason: "stop" },
+      ),
+    ]);
+    const registry: ToolRegistry = {
+      schemas: () => [],
+      execute: async (): Promise<ToolExecutionResult> => ({
+        content: "expected value did not match",
+        isError: true,
+        metadata: { kind: "test-failure", exitCode: 1 },
+      }),
+    };
+    const app = createApp({
+      config: resolveConfig(
+        [
+          "--workspace",
+          workspaceRoot,
+          "--session-root",
+          sessionRoot,
+          "--repair-budget",
+          "1",
+        ],
+        {},
+        {},
+      ),
+      provider,
+      registry,
+    });
+
+    const events: StreamEvent[] = [];
+    for await (const event of app.agent.run("run and report", {
+      sessionId: "failed",
+    })) {
+      events.push(event);
+    }
+
+    const summary = events.find(
+      (event) => event.type === "text-delta" && event.text.startsWith("{"),
+    );
+    expect(summary).toMatchObject({
+      type: "text-delta",
+      text: expect.stringContaining('"status":"failed"'),
+    });
+    expect(events.at(-1)).toEqual({ type: "done", reason: "failed" });
+  });
+
+  it("does not start another failing test call after the repair budget is consumed", async () => {
+    const workspaceRoot = await mkdtemp(join(tmpdir(), "my-pi-repair-budget-"));
+    const sessionRoot = await mkdtemp(join(tmpdir(), "my-pi-repair-budget-sessions-"));
+    roots.push(workspaceRoot, sessionRoot);
+    const provider = new ScriptedProvider([
+      response(
+        {
+          type: "tool-call",
+          id: "test-1",
+          name: "run_command",
+          arguments: JSON.stringify({ command: "npm test" }),
+        },
+        {
+          type: "tool-call",
+          id: "test-2",
+          name: "run_command",
+          arguments: JSON.stringify({ command: "npm test" }),
+        },
+        { type: "done", reason: "tool_calls" },
+      ),
+    ]);
+    let testCalls = 0;
+    const registry: ToolRegistry = {
+      schemas: () => [],
+      execute: async (): Promise<ToolExecutionResult> => {
+        testCalls += 1;
+        return {
+          content: `failure-${testCalls}`,
+          isError: true,
+          metadata: { kind: "test-failure", exitCode: 1 },
+        };
+      },
+    };
+    const app = createApp({
+      config: resolveConfig(
+        [
+          "--workspace",
+          workspaceRoot,
+          "--session-root",
+          sessionRoot,
+          "--repair-budget",
+          "1",
+        ],
+        {},
+        {},
+      ),
+      provider,
+      registry,
+    });
+
+    const events: StreamEvent[] = [];
+    for await (const event of app.agent.run("run one bounded test", {
+      sessionId: "budget",
+    })) {
+      events.push(event);
+    }
+
+    expect(testCalls).toBe(1);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "text-delta",
+        text: expect.stringContaining('"status":"failed"'),
+      }),
+    );
+    expect(events.at(-1)).toEqual({ type: "done", reason: "repair-budget-exhausted" });
+  });
+
+  it("times out non-cooperative provider and tool operations", async () => {
+    let releaseProvider!: () => void;
+    const providerNever = new Promise<void>((resolve) => {
+      releaseProvider = resolve;
+    });
+    const provider: ModelProvider = {
+      async *stream(): AsyncIterable<StreamEvent> {
+        await providerNever;
+        yield* [] as StreamEvent[];
+      },
+    };
+    const workspaceRoot = await mkdtemp(join(tmpdir(), "my-pi-timeout-"));
+    const sessionRoot = await mkdtemp(join(tmpdir(), "my-pi-timeout-sessions-"));
+    roots.push(workspaceRoot, sessionRoot);
+    const app = createApp({
+      config: resolveConfig(
+        [
+          "--workspace",
+          workspaceRoot,
+          "--session-root",
+          sessionRoot,
+          "--request-timeout-ms",
+          "50",
+        ],
+        {},
+        {},
+      ),
+      provider,
+      registry: {
+        schemas: () => [],
+        execute: async () => ({ content: "unused", isError: false }),
+      },
+    });
+
+    const providerEvents: StreamEvent[] = [];
+    let providerFailure: unknown;
+    try {
+      await Promise.race([
+        (async () => {
+          for await (const event of app.agent.run("hang at provider", {
+            sessionId: "provider-timeout",
+          })) {
+            providerEvents.push(event);
+          }
+        })(),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("provider test hung")), 200),
+        ),
+      ]);
+    } catch (error) {
+      providerFailure = error;
+    } finally {
+      releaseProvider();
+    }
+    if (providerFailure) {
+      throw providerFailure;
+    }
+    expect(providerEvents).toContainEqual(
+      expect.objectContaining({
+        type: "error",
+        message: expect.stringContaining("timed out"),
+      }),
+    );
+
+    const toolProvider = new ScriptedProvider([
+      response(
+        { type: "tool-call", id: "hanging-tool", name: "hang", arguments: "{}" },
+        { type: "done", reason: "tool_calls" },
+      ),
+    ]);
+    let releaseTool!: () => void;
+    const toolNever = new Promise<void>((resolve) => {
+      releaseTool = resolve;
+    });
+    const toolApp = createApp({
+      config: resolveConfig(
+        [
+          "--workspace",
+          workspaceRoot,
+          "--session-root",
+          sessionRoot,
+          "--request-timeout-ms",
+          "50",
+        ],
+        {},
+        {},
+      ),
+      provider: toolProvider,
+      registry: {
+        schemas: () => [],
+        execute: async () => {
+          await toolNever;
+          return { content: "released", isError: false };
+        },
+      },
+    });
+    const toolEvents: StreamEvent[] = [];
+    let toolFailure: unknown;
+    try {
+      await Promise.race([
+        (async () => {
+          for await (const event of toolApp.agent.run("hang at tool", {
+            sessionId: "tool-timeout",
+          })) {
+            toolEvents.push(event);
+          }
+        })(),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("tool test hung")), 200),
+        ),
+      ]);
+    } catch (error) {
+      toolFailure = error;
+    } finally {
+      releaseTool();
+    }
+    if (toolFailure) {
+      throw toolFailure;
+    }
+    expect(toolEvents).toContainEqual(
+      expect.objectContaining({
+        type: "tool-result",
+        id: "hanging-tool",
+        isError: true,
+        result: expect.stringContaining("timed out"),
+      }),
+    );
   });
 });

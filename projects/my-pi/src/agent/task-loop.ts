@@ -1,6 +1,7 @@
 import type { ModelProvider } from "../../../../src/llm/provider.js";
 import type { StreamEvent } from "../../../../src/protocol/events.js";
 import type {
+  JsonValue,
   Message,
   ToolCall,
   ToolDefinition,
@@ -93,6 +94,36 @@ function isTestSuccess(result: ToolExecutionResult): boolean {
   return result.metadata?.kind === "test-success" || result.metadata?.exitCode === 0;
 }
 
+function isTestCall(toolCall: ToolCall): boolean {
+  if (/(test|check|lint|typecheck)/u.test(toolCall.name.toLowerCase())) {
+    return true;
+  }
+  if (toolCall.name !== "run_command") {
+    return false;
+  }
+  try {
+    const input = JSON.parse(toolCall.arguments) as { command?: string | string[] };
+    const command = Array.isArray(input.command)
+      ? input.command.join(" ")
+      : input.command;
+    return typeof command === "string" && /(test|check|lint|typecheck)/iu.test(command);
+  } catch {
+    return false;
+  }
+}
+
+function stableMetadata(
+  metadata: Record<string, unknown> | undefined,
+): Record<string, JsonValue> | undefined {
+  if (!metadata) {
+    return undefined;
+  }
+  const encoded = JSON.stringify(metadata);
+  return encoded === undefined
+    ? undefined
+    : (JSON.parse(encoded) as Record<string, JsonValue>);
+}
+
 export class TaskLoop {
   public async *run(
     messages: Message[],
@@ -127,8 +158,12 @@ export class TaskLoop {
       let doneReason: string | undefined;
 
       try {
-        for await (const event of context.provider.stream(
-          { messages: [...workingMessages], tools: context.registry.schemas() },
+        for await (const event of context.policy.stream(
+          (signal) =>
+            context.provider.stream(
+              { messages: [...workingMessages], tools: context.registry.schemas() },
+              signal,
+            ),
           context.signal,
         )) {
           if (context.signal.aborted) {
@@ -183,12 +218,27 @@ export class TaskLoop {
         toolCalls.length === 0 &&
         (doneReason === undefined || doneReason !== "tool_calls")
       ) {
-        terminalReason =
-          doneReason === "stop" ? "completed" : (doneReason ?? "stream-ended");
+        if (state.testPassed === false || state.failures.length > 0) {
+          status = "failed";
+          terminalReason = "failed";
+        } else {
+          terminalReason =
+            doneReason === "stop" ? "completed" : (doneReason ?? "stream-ended");
+        }
         break;
       }
 
+      let testFailuresThisTurn = 0;
       for (const toolCall of toolCalls) {
+        if (
+          isTestCall(toolCall) &&
+          testFailuresThisTurn > 0 &&
+          context.policy.budget.remaining("repair") === 0
+        ) {
+          status = "budget-exhausted";
+          terminalReason = "repair-budget-exhausted";
+          break;
+        }
         try {
           context.policy.consume("tool");
         } catch {
@@ -199,13 +249,17 @@ export class TaskLoop {
         state.toolCalls += 1;
         let result: ToolExecutionResult;
         try {
-          result = await context.registry.execute(toolCall.name, toolCall.arguments, {
-            workspaceRoot: context.workspaceRoot,
-            signal: context.signal,
-            requestId: toolCall.id,
-            sessionId: context.sessionId,
-            approval: context.approval,
-          });
+          result = await context.policy.run(
+            (signal) =>
+              context.registry.execute(toolCall.name, toolCall.arguments, {
+                workspaceRoot: context.workspaceRoot,
+                signal,
+                requestId: toolCall.id,
+                sessionId: context.sessionId,
+                approval: context.approval,
+              }),
+            context.signal,
+          );
         } catch (error) {
           result = {
             content: error instanceof Error ? error.message : String(error),
@@ -213,11 +267,13 @@ export class TaskLoop {
             metadata: { kind: "tool-error" },
           };
         }
+        const metadata = stableMetadata(result.metadata);
         const resultEvent: StreamEvent = {
           type: "tool-result",
           id: toolCall.id,
           result: result.content,
           ...(result.isError ? { isError: true } : {}),
+          ...(metadata ? { metadata } : {}),
         };
         await context.persistEvent?.(resultEvent);
         yield resultEvent;
@@ -225,11 +281,13 @@ export class TaskLoop {
           role: "tool",
           toolCallId: toolCall.id,
           content: result.content,
+          ...(metadata ? { metadata } : {}),
         };
         workingMessages.push(toolMessage);
         await context.persistMessage?.(toolMessage);
 
         if (isTestFailure(result)) {
+          testFailuresThisTurn += 1;
           state.testPassed = false;
           state.failures.push(result.content);
           try {
@@ -253,6 +311,9 @@ export class TaskLoop {
     if (context.signal.aborted) {
       status = "failed";
       terminalReason = "aborted";
+    }
+    if (state.failures.length > 0) {
+      status = "failed";
     }
     const summary = createResultSummary({
       task: context.task,

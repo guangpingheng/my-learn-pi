@@ -20,6 +20,7 @@ export interface ToolMessage {
   role: "tool";
   toolCallId: string;
   content: string;
+  metadata?: Record<string, JsonValue>;
 }
 
 export interface ToolCall {
