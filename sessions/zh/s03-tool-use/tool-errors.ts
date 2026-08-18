@@ -1,5 +1,9 @@
 export type ToolErrorCode =
-  "unknown-tool" | "duplicate-tool" | "invalid-arguments" | "execution-failed";
+  | "unknown-tool"
+  | "duplicate-tool"
+  | "invalid-arguments"
+  | "invalid-schema"
+  | "execution-failed";
 
 export class ToolError extends Error {
   public constructor(
@@ -32,6 +36,13 @@ export class InvalidToolArgumentsError extends ToolError {
       cause,
     });
     this.name = "InvalidToolArgumentsError";
+  }
+}
+
+export class InvalidToolSchemaError extends ToolError {
+  public constructor(toolName: string, detail: string) {
+    super(`Invalid schema for tool "${toolName}": ${detail}`, "invalid-schema");
+    this.name = "InvalidToolSchemaError";
   }
 }
 

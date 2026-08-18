@@ -5,6 +5,7 @@ import type { StreamEvent } from "../src/protocol/events.js";
 import {
   DuplicateToolError,
   InvalidToolArgumentsError,
+  InvalidToolSchemaError,
   UnknownToolError,
 } from "../sessions/zh/s03-tool-use/tool-errors.js";
 import {
@@ -59,6 +60,84 @@ describe("S03 ToolRegistry", () => {
         },
       },
     ]);
+  });
+
+  it("does not treat inherited names as declared properties", async () => {
+    const registry = new ToolRegistry();
+    registry.register(definition());
+
+    for (const property of ["toString", "constructor"]) {
+      await expect(
+        registry.execute(
+          "double",
+          JSON.stringify({ value: 1, [property]: 1 }),
+          context,
+        ),
+      ).rejects.toThrow(
+        `Invalid arguments for tool "double" at $.${property}: is not allowed`,
+      );
+    }
+  });
+
+  it("returns an independent deep copy from schemas", async () => {
+    const registry = new ToolRegistry();
+    registry.register(definition());
+    const schema = registry.schemas()[0];
+    if (!schema) {
+      throw new Error("expected a registered schema");
+    }
+
+    const properties = schema.parameters.properties as { value: { type: string } };
+    properties.value.type = "string";
+
+    await expect(registry.execute("double", '{"value":3}', context)).resolves.toEqual({
+      content: "6",
+      isError: false,
+    });
+    expect(registry.schemas()[0]?.parameters).toEqual({
+      type: "object",
+      properties: { value: { type: "number" } },
+      required: ["value"],
+      additionalProperties: false,
+    });
+  });
+
+  it("supports an explicit empty object schema", async () => {
+    const registry = new ToolRegistry();
+    registry.register(
+      definition({
+        parameters: { type: "object", additionalProperties: false },
+        execute: () => "empty",
+      }),
+    );
+
+    await expect(registry.execute("double", "{}", context)).resolves.toEqual({
+      content: "empty",
+      isError: false,
+    });
+  });
+
+  it("rejects malformed and unsupported schemas before handlers can run", () => {
+    const invalidSchemas: unknown[] = [
+      [],
+      { type: "mystery" },
+      { type: "object", properties: null },
+      { type: "object", properties: { value: { type: "mystery" } } },
+    ];
+
+    for (const parameters of invalidSchemas) {
+      const registry = new ToolRegistry();
+      expect(() =>
+        registry.register(
+          definition({
+            parameters: parameters as ToolDefinition<{ value: number }>["parameters"],
+            execute: () => {
+              throw new Error("handler must not run");
+            },
+          }),
+        ),
+      ).toThrow(InvalidToolSchemaError);
+    }
   });
 
   it("rejects an unknown tool with a typed error", async () => {

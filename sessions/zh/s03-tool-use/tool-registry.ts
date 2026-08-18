@@ -2,6 +2,7 @@ import type { JsonValue } from "../../../src/protocol/messages.js";
 import {
   DuplicateToolError,
   InvalidToolArgumentsError,
+  InvalidToolSchemaError,
   ToolExecutionError,
   UnknownToolError,
 } from "./tool-errors.js";
@@ -45,9 +46,28 @@ function isObject(value: unknown): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function schemaObject(value: unknown): JsonObject {
-  return isObject(value) ? value : {};
-}
+const supportedSchemaTypes = new Set([
+  "object",
+  "array",
+  "string",
+  "number",
+  "integer",
+  "boolean",
+  "null",
+]);
+
+const supportedSchemaKeywords = new Set([
+  "type",
+  "properties",
+  "required",
+  "additionalProperties",
+  "items",
+  "enum",
+  "minLength",
+  "maxLength",
+  "minimum",
+  "maximum",
+]);
 
 function typeMatches(value: unknown, type: string): boolean {
   switch (type) {
@@ -66,8 +86,119 @@ function typeMatches(value: unknown, type: string): boolean {
     case "null":
       return value === null;
     default:
-      return true;
+      return false;
   }
+}
+
+function validateSchemaDefinition(
+  schemaValue: unknown,
+  path: string,
+): string | undefined {
+  if (!isObject(schemaValue)) {
+    return `${path}: schema must be an object`;
+  }
+
+  const unsupportedKeyword = Object.keys(schemaValue)
+    .filter((key) => !supportedSchemaKeywords.has(key))
+    .sort()[0];
+  if (unsupportedKeyword !== undefined) {
+    return `${path}.${unsupportedKeyword}: unsupported schema keyword`;
+  }
+
+  const schemaType = schemaValue.type;
+  const candidateTypes = typeof schemaType === "string" ? [schemaType] : schemaType;
+  if (
+    !Array.isArray(candidateTypes) ||
+    candidateTypes.length === 0 ||
+    !candidateTypes.every((type) => typeof type === "string")
+  ) {
+    return `${path}.type: must be a supported string or non-empty string array`;
+  }
+  const unsupportedType = (candidateTypes as string[])
+    .filter((type) => !supportedSchemaTypes.has(type))
+    .sort()[0];
+  if (unsupportedType !== undefined) {
+    return `${path}.type: unsupported type "${unsupportedType}"`;
+  }
+
+  if (schemaValue.properties !== undefined) {
+    if (!isObject(schemaValue.properties)) {
+      return `${path}.properties: must be an object`;
+    }
+    for (const key of Object.keys(schemaValue.properties).sort()) {
+      const error = validateSchemaDefinition(
+        schemaValue.properties[key],
+        `${path}.properties.${key}`,
+      );
+      if (error) {
+        return error;
+      }
+    }
+  }
+
+  if (schemaValue.required !== undefined) {
+    if (
+      !Array.isArray(schemaValue.required) ||
+      !schemaValue.required.every((key) => typeof key === "string")
+    ) {
+      return `${path}.required: must be a string array`;
+    }
+  }
+
+  if (
+    schemaValue.additionalProperties !== undefined &&
+    typeof schemaValue.additionalProperties !== "boolean"
+  ) {
+    return `${path}.additionalProperties: must be a boolean`;
+  }
+
+  if (schemaValue.items !== undefined) {
+    const error = validateSchemaDefinition(schemaValue.items, `${path}.items`);
+    if (error) {
+      return error;
+    }
+  }
+
+  if (schemaValue.enum !== undefined) {
+    if (!Array.isArray(schemaValue.enum) || schemaValue.enum.length === 0) {
+      return `${path}.enum: must be a non-empty array`;
+    }
+  }
+
+  const lengthOptions = ["minLength", "maxLength"] as const;
+  for (const option of lengthOptions) {
+    const value = schemaValue[option];
+    if (
+      value !== undefined &&
+      (typeof value !== "number" || !Number.isInteger(value) || value < 0)
+    ) {
+      return `${path}.${option}: must be a non-negative integer`;
+    }
+  }
+  if (
+    typeof schemaValue.minLength === "number" &&
+    typeof schemaValue.maxLength === "number" &&
+    schemaValue.minLength > schemaValue.maxLength
+  ) {
+    return `${path}: minLength must not exceed maxLength`;
+  }
+
+  const rangeOptions = ["minimum", "maximum"] as const;
+  for (const option of rangeOptions) {
+    const value = schemaValue[option];
+    if (value !== undefined && (typeof value !== "number" || !Number.isFinite(value))) {
+      return `${path}.${option}: must be a finite number`;
+    }
+  }
+  if (
+    typeof schemaValue.minimum === "number" &&
+    typeof schemaValue.maximum === "number" &&
+    schemaValue.minimum > schemaValue.maximum
+  ) {
+    return `${path}: minimum must not exceed maximum`;
+  }
+
+  return undefined;
 }
 
 function valuesEqual(left: unknown, right: unknown): boolean {
@@ -98,7 +229,7 @@ function validateValue(
   schemaValue: unknown,
   path: string,
 ): string | undefined {
-  const schema = schemaObject(schemaValue);
+  const schema = schemaValue as JsonObject;
   const schemaType = schema.type;
   if (typeof schemaType === "string" && !typeMatches(value, schemaType)) {
     return `${path}: expected ${schemaType}`;
@@ -108,8 +239,12 @@ function validateValue(
     if (!schemaType.every((type) => typeof type === "string")) {
       return `${path}: schema type must be a string or string array`;
     }
-    if (!schemaType.some((type) => typeMatches(value, type))) {
-      return `${path}: expected ${schemaType.join(" or ")}`;
+    if (
+      !(schemaType as unknown[]).some(
+        (type) => typeof type === "string" && typeMatches(value, type),
+      )
+    ) {
+      return `${path}: expected ${(schemaType as unknown[]).join(" or ")}`;
     }
   }
 
@@ -148,7 +283,7 @@ function validateValue(
   }
 
   if (isObject(value) && (schemaType === "object" || schema.properties !== undefined)) {
-    const properties = schemaObject(schema.properties);
+    const properties = (schema.properties ?? {}) as JsonObject;
     const required = schema.required;
     if (required !== undefined) {
       if (
@@ -158,7 +293,7 @@ function validateValue(
         return `${path}: schema required must be a string array`;
       }
       for (const key of required) {
-        if (!(key in value)) {
+        if (!Object.hasOwn(value, key)) {
           return `${path}.${key}: is required`;
         }
       }
@@ -166,7 +301,7 @@ function validateValue(
 
     if (schema.additionalProperties === false) {
       const unknownKey = Object.keys(value)
-        .filter((key) => !(key in properties))
+        .filter((key) => !Object.hasOwn(properties, key))
         .sort()[0];
       if (unknownKey !== undefined) {
         return `${path}.${unknownKey}: is not allowed`;
@@ -174,7 +309,7 @@ function validateValue(
     }
 
     for (const key of Object.keys(properties).sort()) {
-      if (key in value) {
+      if (Object.hasOwn(value, key)) {
         const error = validateValue(value[key], properties[key], `${path}.${key}`);
         if (error) {
           return error;
@@ -203,14 +338,21 @@ export class ToolRegistry {
     if (this.definitions.has(definition.name)) {
       throw new DuplicateToolError(definition.name);
     }
-    this.definitions.set(definition.name, definition as ToolDefinition);
+    const schemaError = validateSchemaDefinition(definition.parameters, "$");
+    if (schemaError) {
+      throw new InvalidToolSchemaError(definition.name, schemaError);
+    }
+    this.definitions.set(definition.name, {
+      ...definition,
+      parameters: structuredClone(definition.parameters),
+    } as ToolDefinition);
   }
 
   public schemas(): ToolSchema[] {
     return [...this.definitions.values()].map(({ name, description, parameters }) => ({
       name,
       description,
-      parameters,
+      parameters: structuredClone(parameters),
     }));
   }
 
