@@ -4,7 +4,7 @@ import { FakeProvider } from "../../../src/testing/fake-provider.js";
 import type { StreamEvent } from "../../../src/protocol/events.js";
 import type { Message } from "../../../src/protocol/messages.js";
 import { runAgentLoop } from "../s01-agent-loop/main.js";
-import type { Extension, ExtensionEvent } from "./extension.js";
+import type { Extension, ExtensionErrorEvent, ExtensionEvent } from "./extension.js";
 import { ExtensionHost } from "./extension-host.js";
 
 export type LocalCommandHandler = (args: string[]) => string | Promise<string>;
@@ -49,9 +49,35 @@ export function createCommandExtension(
 
 export type LogSink = (line: string) => void;
 
+export interface StructuredLogger extends Extension {
+  onError: (event: ExtensionErrorEvent) => void;
+}
+
+export interface SerializedError {
+  name: string;
+  message: string;
+  stack: string;
+}
+
+export function normalizeError(error: unknown): SerializedError {
+  if (error instanceof Error) {
+    return {
+      name: error.name,
+      message: error.message,
+      stack: error.stack ?? `${error.name}: ${error.message}`,
+    };
+  }
+
+  return {
+    name: "NonErrorThrow",
+    message: String(error),
+    stack: "",
+  };
+}
+
 export function createStructuredLogger(
   write: LogSink = (line) => console.log(line),
-): Extension {
+): StructuredLogger {
   const log = (event: ExtensionEvent): void => {
     const record: Record<string, unknown> = {
       level: "info",
@@ -74,6 +100,19 @@ export function createStructuredLogger(
     write(JSON.stringify(record));
   };
 
+  const logError = (event: ExtensionErrorEvent): void => {
+    write(
+      JSON.stringify({
+        level: "error",
+        event: event.type,
+        extension: event.extension,
+        hook: event.hook,
+        sourceEvent: event.event.type,
+        error: normalizeError(event.error),
+      }),
+    );
+  };
+
   return {
     name: "structured-logger",
     onSessionStart: log,
@@ -82,6 +121,7 @@ export function createStructuredLogger(
     onBeforeTool: log,
     onAfterTool: log,
     onSessionEnd: log,
+    onError: logError,
   };
 }
 
@@ -94,10 +134,11 @@ export async function runExtensionsExample(
 ): Promise<void> {
   const write = options.write ?? ((line: string) => console.log(line));
   const commands = new LocalCommandRegistry();
+  const logger = createStructuredLogger(write);
   const host = new ExtensionHost({
-    onError: (event) => write(JSON.stringify({ level: "error", ...event })),
+    onError: logger.onError,
   });
-  host.register(createStructuredLogger(write));
+  host.register(logger);
   host.register(
     createCommandExtension(commands, "/hello", () => "你好，这个命令来自扩展。"),
   );

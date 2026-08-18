@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import type { StreamEvent } from "../src/protocol/events.js";
+import type { ModelProvider } from "../src/llm/provider.js";
+import { runAgentLoop } from "../sessions/zh/s01-agent-loop/main.js";
 import type {
   Extension,
   ExtensionEvent,
@@ -182,4 +184,66 @@ describe("S07 extension host", () => {
       { level: "info", event: "after-model", streamEvent: "done" },
     ]);
   });
+
+  it("serializes extension Error values with name, message, and stack", () => {
+    const lines: string[] = [];
+    const logger = createStructuredLogger((line) => lines.push(line));
+    const error = new Error("extension exploded");
+
+    logger.onError({
+      type: "extension-error",
+      extension: "broken",
+      hook: "onAfterModel",
+      event: { type: "after-model", event: { type: "done", reason: "stop" } },
+      error,
+    });
+
+    const record = JSON.parse(lines[0] ?? "null") as {
+      error?: { name?: string; message?: string; stack?: string };
+    };
+    expect(record).toMatchObject({
+      error: {
+        name: "Error",
+        message: "extension exploded",
+      },
+    });
+    expect(record.error?.stack).toContain("Error: extension exploded");
+  });
+
+  it("does not hide a primary provider error when an extension hook also fails", async () => {
+    const extensionErrors: ExtensionErrorEvent[] = [];
+    const host = new ExtensionHost({
+      onError: (event) => extensionErrors.push(event),
+    });
+    host.register({
+      name: "broken",
+      onAfterModel: () => {
+        throw new Error("extension exploded");
+      },
+    });
+
+    const provider: ModelProvider = {
+      async *stream(): AsyncIterable<StreamEvent> {
+        yield { type: "text-delta", text: "partial" };
+        throw new Error("provider exploded");
+      },
+    };
+
+    await expect(runAgentLoopWithHost(provider, host)).rejects.toThrow(
+      "provider exploded",
+    );
+    expect(extensionErrors).toHaveLength(1);
+    expect(extensionErrors[0]?.error).toMatchObject({
+      message: "extension exploded",
+    });
+  });
 });
+
+async function runAgentLoopWithHost(
+  provider: ModelProvider,
+  host: ExtensionHost,
+): Promise<void> {
+  await runAgentLoop(provider, [{ role: "user", content: "继续" }], {
+    onEvent: (event) => host.emit({ type: "after-model", event }),
+  });
+}
