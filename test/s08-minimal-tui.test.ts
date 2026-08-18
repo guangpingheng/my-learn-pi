@@ -23,6 +23,7 @@ describe("S08 minimal terminal", () => {
     terminal.render({ type: "text-delta", text: "你好" });
     terminal.render({ type: "text-delta", text: "，世界" });
     terminal.render({ type: "done", reason: "stop" });
+    terminal.close();
 
     expect(output.chunks).toEqual(["你好", "，世界", "\n"]);
   });
@@ -33,7 +34,7 @@ describe("S08 minimal terminal", () => {
 
     terminal.render({ type: "text-delta", text: "partial" });
     terminal.render({ type: "status", status: "正在调用工具" });
-    terminal.render({ type: "text-delta", text: "结果" });
+    terminal.render({ type: "status", status: "工具仍在运行" });
     terminal.render({
       type: "tool-result",
       id: "call-1",
@@ -41,13 +42,30 @@ describe("S08 minimal terminal", () => {
     });
     terminal.render({ type: "text-delta", text: "完成" });
     terminal.render({ type: "done", reason: "stop" });
+    terminal.close();
 
     expect(output.chunks).toEqual([
       "partial",
-      "\r\x1b[2K[status] 正在调用工具\n",
-      "结果",
-      "\r\x1b[2K[tool-result] 42\n",
-      "完成",
+      "\n[status] 正在调用工具",
+      "\r\x1b[2K[status] 工具仍在运行",
+      "\r\x1b[2K[tool-result] 42",
+      "\n完成",
+      "\n",
+    ]);
+  });
+
+  it("refreshes consecutive status events without appending completed lines", () => {
+    const output = createOutput();
+    const terminal = new MinimalTerminal({ output });
+
+    terminal.render({ type: "status", status: "连接中" });
+    terminal.render({ type: "status", status: "等待响应" });
+    terminal.render({ type: "done", reason: "stop" });
+    terminal.close();
+
+    expect(output.chunks).toEqual([
+      "[status] 连接中",
+      "\r\x1b[2K[status] 等待响应",
       "\n",
     ]);
   });
@@ -60,8 +78,9 @@ describe("S08 minimal terminal", () => {
     terminal.render({ type: "error", message: "请求失败" });
     terminal.render({ type: "text-delta", text: "不应显示" });
     terminal.render({ type: "done", reason: "error" });
+    terminal.close();
 
-    expect(output.chunks).toEqual(["未完成", "\r\x1b[2K[error] 请求失败\n"]);
+    expect(output.chunks).toEqual(["未完成", "\n[error] 请求失败\n"]);
   });
 
   it("reads standard input lines and returns null at EOF", async () => {

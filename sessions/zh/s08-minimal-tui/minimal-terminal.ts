@@ -12,6 +12,7 @@ export interface MinimalTerminalOptions {
 }
 
 type PendingReader = (line: string | null) => void;
+type ActiveLine = "text" | "refreshable" | null;
 
 const clearCurrentLine = "\r\x1b[2K";
 
@@ -20,7 +21,7 @@ export class MinimalTerminal {
   private readonly readline;
   private readonly pendingLines: string[] = [];
   private readonly pendingReaders: PendingReader[] = [];
-  private currentLineActive = false;
+  private activeLine: ActiveLine = null;
   private inputEnded = false;
   private closed = false;
   private stopped = false;
@@ -48,28 +49,36 @@ export class MinimalTerminal {
     }
 
     switch (event.type) {
-      case "text-delta":
-        this.output.write(event.text);
-        this.currentLineActive = this.hasActiveLine(event.text);
+      case "text-delta": {
+        if (event.text.length === 0) {
+          return;
+        }
+        const prefix = this.activeLine === "refreshable" ? "\n" : "";
+        this.output.write(`${prefix}${event.text}`);
+        this.activeLine = this.hasActiveLine(event.text) ? "text" : null;
         return;
+      }
       case "status":
-        this.renderLine("status", event.status);
+        this.renderRefreshableLine("status", event.status);
         return;
       case "tool-call":
-        this.renderLine("tool", event.name);
+        this.renderRefreshableLine("tool", event.name);
         return;
       case "tool-result":
-        this.renderLine(event.isError ? "tool-error" : "tool-result", event.result);
+        this.renderRefreshableLine(
+          event.isError ? "tool-error" : "tool-result",
+          event.result,
+        );
         return;
       case "error":
-        this.renderLine("error", event.message);
+        this.renderCompletedLine("error", event.message);
         this.stopped = true;
         return;
       case "done":
-        if (this.currentLineActive) {
+        if (this.activeLine !== null) {
           this.output.write("\n");
         }
-        this.currentLineActive = false;
+        this.activeLine = null;
         this.stopped = true;
         return;
       case "usage":
@@ -97,16 +106,32 @@ export class MinimalTerminal {
     this.finishReading();
   }
 
-  private renderLine(label: string, value: string): void {
-    const reset = this.currentLineActive ? clearCurrentLine : "";
-    this.output.write(`${reset}[${label}] ${value}\n`);
-    this.currentLineActive = false;
+  private renderRefreshableLine(label: string, value: string): void {
+    const prefix =
+      this.activeLine === "text"
+        ? "\n"
+        : this.activeLine === "refreshable"
+          ? clearCurrentLine
+          : "";
+    this.output.write(`${prefix}[${label}] ${value}`);
+    this.activeLine = "refreshable";
+  }
+
+  private renderCompletedLine(label: string, value: string): void {
+    const prefix =
+      this.activeLine === "text"
+        ? "\n"
+        : this.activeLine === "refreshable"
+          ? clearCurrentLine
+          : "";
+    this.output.write(`${prefix}[${label}] ${value}\n`);
+    this.activeLine = null;
   }
 
   private hasActiveLine(text: string): boolean {
     const lastNewline = text.lastIndexOf("\n");
     return lastNewline === -1
-      ? this.currentLineActive || text.length > 0
+      ? this.activeLine === "text" || text.length > 0
       : text.length > lastNewline + 1;
   }
 
