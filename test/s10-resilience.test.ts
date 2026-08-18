@@ -199,6 +199,14 @@ describe("S10 timeout and budgets", () => {
       classifyError(Object.assign(new Error("too early"), { status: 425 })).kind,
     ).toBe("unknown");
     expect(
+      classifyError(
+        Object.assign(new Error("request ETIMEDOUT"), {
+          code: "ETIMEDOUT",
+          status: 425,
+        }),
+      ).kind,
+    ).toBe("unknown");
+    expect(
       classifyError(Object.assign(new Error("too many"), { status: 429 })).kind,
     ).toBe("rate-limit");
   });

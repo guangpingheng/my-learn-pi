@@ -92,6 +92,9 @@ function classifyKind(
   if (status === 429) {
     return "rate-limit";
   }
+  if (status === 425) {
+    return "unknown";
+  }
   if (status !== undefined && status >= 500 && status <= 599) {
     return "transient-network";
   }
