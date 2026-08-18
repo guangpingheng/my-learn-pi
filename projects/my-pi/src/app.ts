@@ -1,10 +1,13 @@
 import type { ModelProvider } from "../../../src/llm/provider.js";
-import { CodingAgent, type EventSink } from "./agent/coding-agent.js";
+import { CodingAgent, type EventSink, type UiEventSink } from "./agent/coding-agent.js";
 import { Planner } from "./agent/planner.js";
 import type { ApprovalPolicy, ExtensionHost, ToolRegistry } from "./agent/task-loop.js";
 import { resolveConfig, type AppConfig, type ProjectConfig } from "./config/config.js";
 import { SessionManager } from "./session/session-manager.js";
-import { ApprovalPolicy as FinalApprovalPolicy } from "./approvals/approval-policy.js";
+import {
+  ApprovalPolicy as FinalApprovalPolicy,
+  type ApprovalPrompter,
+} from "./approvals/approval-policy.js";
 import { TerminalPrompter } from "./approvals/terminal-prompter.js";
 import { createFinalToolRegistry } from "./tools/tool-registry.js";
 
@@ -15,8 +18,10 @@ export interface CreateAppOptions {
   sessionManager?: SessionManager;
   planner?: Planner;
   approval?: ApprovalPolicy;
+  approvalPrompter?: ApprovalPrompter;
   extensionHostFactory?: () => ExtensionHost;
   eventSinkFactory?: () => EventSink;
+  uiEventSinkFactory?: () => UiEventSink;
 }
 
 export interface MyPiApp {
@@ -47,10 +52,11 @@ export function createApp(options: CreateAppOptions): MyPiApp {
       new FinalApprovalPolicy({
         mode: options.config.approvalMode,
         runMode: options.config.runMode,
-        prompter: new TerminalPrompter(),
+        prompter: options.approvalPrompter ?? new TerminalPrompter(),
       }),
     extensionHostFactory: options.extensionHostFactory,
     eventSinkFactory: options.eventSinkFactory,
+    uiEventSinkFactory: options.uiEventSinkFactory,
   });
   return {
     config: options.config,

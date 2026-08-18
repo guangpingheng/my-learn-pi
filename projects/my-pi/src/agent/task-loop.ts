@@ -8,6 +8,7 @@ import type {
 } from "../../../../src/protocol/messages.js";
 import { BudgetExceededError } from "../resilience/errors.js";
 import type { ResiliencePolicy } from "../resilience/policy.js";
+import type { ApplicationEvent } from "../tui/events.js";
 import {
   createResultSummary,
   formatResultSummary,
@@ -20,6 +21,7 @@ export interface ToolExecutionContext {
   requestId: string;
   sessionId: string;
   approval?: ApprovalPolicy;
+  emitUiEvent?: (event: ApplicationEvent) => Promise<void>;
 }
 
 export interface ApprovalPolicy {
@@ -62,6 +64,7 @@ export interface TaskLoopContext {
   approval?: ApprovalPolicy;
   persistEvent?: (event: StreamEvent) => Promise<void>;
   persistMessage?: (message: Message) => Promise<void>;
+  emitUiEvent?: (event: ApplicationEvent) => Promise<void>;
 }
 
 interface LoopState {
@@ -284,6 +287,10 @@ export class TaskLoop {
           break;
         }
         state.toolCalls += 1;
+        await context.emitUiEvent?.({
+          type: "tool-progress",
+          message: `starting ${toolCall.name}`,
+        });
         let result: ToolExecutionResult;
         try {
           result = await context.policy.run(
@@ -294,6 +301,7 @@ export class TaskLoop {
                 requestId: toolCall.id,
                 sessionId: context.sessionId,
                 approval: context.approval,
+                emitUiEvent: context.emitUiEvent,
               }),
             context.signal,
           );
@@ -314,6 +322,16 @@ export class TaskLoop {
         };
         await context.persistEvent?.(resultEvent);
         yield resultEvent;
+        await context.emitUiEvent?.({
+          type: "tool-progress",
+          message: `finished ${toolCall.name}`,
+        });
+        if (/(write|patch|edit|apply)/iu.test(toolCall.name)) {
+          await context.emitUiEvent?.({
+            type: "diff-summary",
+            summary: `${toolCall.name} changed workspace files`,
+          });
+        }
         const toolMessage: Message = {
           role: "tool",
           toolCallId: toolCall.id,
@@ -365,6 +383,10 @@ export class TaskLoop {
       text: formatResultSummary(summary),
     };
     await context.persistEvent?.(summaryEvent);
+    await context.emitUiEvent?.({
+      type: "final-result",
+      summary: summaryEvent.text,
+    });
     yield summaryEvent;
     const doneEvent: StreamEvent = { type: "done", reason: terminalReason };
     await context.persistEvent?.(doneEvent);

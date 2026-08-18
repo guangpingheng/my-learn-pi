@@ -2,7 +2,7 @@ import type { ApprovalMode, RunMode } from "../config/config.js";
 import type { ToolExecutionContext } from "../agent/task-loop.js";
 
 export type ApprovalOperationKind =
-  "read" | "write" | "patch" | "command" | "git-read" | "snapshot";
+  "read" | "write" | "patch" | "command" | "git-read" | "snapshot" | "unknown";
 
 export interface ApprovalOperation {
   kind: ApprovalOperationKind;
@@ -23,6 +23,14 @@ export interface ApprovalPolicyOptions {
 }
 
 const readOnlyKinds = new Set<ApprovalOperationKind>(["read", "git-read", "snapshot"]);
+const knownKinds = new Set<ApprovalOperationKind>([
+  "read",
+  "write",
+  "patch",
+  "command",
+  "git-read",
+  "snapshot",
+]);
 
 function operationFromString(value: string): ApprovalOperation {
   const separator = value.indexOf(":");
@@ -34,9 +42,9 @@ function operationFromString(value: string): ApprovalOperation {
     prefix === "command" ||
     prefix === "read"
       ? prefix
-      : prefix.startsWith("git-")
+      : prefix === "git-status" || prefix === "git-diff" || prefix === "git-log"
         ? "git-read"
-        : "read";
+        : "unknown";
   return {
     kind,
     ...(kind === "command" ? { command: detail } : { path: detail }),
@@ -66,6 +74,13 @@ export class ApprovalPolicy {
   ): boolean {
     const normalized =
       typeof operation === "string" ? operationFromString(operation) : operation;
+    if (
+      typeof normalized !== "object" ||
+      normalized === null ||
+      !knownKinds.has(normalized.kind)
+    ) {
+      return false;
+    }
     if (this.options.runMode === "explain" && !readOnlyKinds.has(normalized.kind))
       return false;
     if (this.options.runMode === "edit" && normalized.kind === "command") return false;
@@ -88,6 +103,7 @@ export class ApprovalPolicy {
   ): Promise<boolean> {
     void context;
     const normalized = operationFromString(operation);
+    if (normalized.kind === "unknown") return false;
     if (this.canAutoApprove(normalized, this.options.mode)) return true;
     if (
       (this.options.runMode === "explain" && !readOnlyKinds.has(normalized.kind)) ||

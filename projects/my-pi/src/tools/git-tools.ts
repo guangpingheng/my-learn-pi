@@ -14,13 +14,31 @@ interface GitInput {
   maxOutputBytes?: number;
 }
 
+export interface GitToolOptions {
+  maxOutputBytes?: number;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
 async function readOnlyGit(
   args: string[],
   context: FinalToolContext,
   operation: string,
-  maxBytes = 64 * 1024,
+  options: GitToolOptions = {},
 ): Promise<FinalToolResult> {
-  const cwd = await workspaceGuard(context).assertCommandCwd(".");
+  const maxBytes = options.maxOutputBytes ?? 64 * 1024;
+  const timeoutMs = options.timeoutMs ?? 120_000;
+  if (!Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > 1024 * 1024) {
+    throw new RangeError("maxOutputBytes must be between 1 and 1048576");
+  }
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000) {
+    throw new RangeError("timeoutMs must be between 1 and 120000");
+  }
+  const signal = options.signal ?? context.signal;
+  if (signal.aborted) throw signal.reason ?? new Error("Git operation aborted");
+  const guard = workspaceGuard(context);
+  await guard.assertCommandCwd(".");
+  const cwd = await guard.revalidate(".");
   return await new Promise<FinalToolResult>((resolve, reject) => {
     const child = spawn("git", args, {
       cwd,
@@ -28,6 +46,21 @@ async function readOnlyGit(
       stdio: ["ignore", "pipe", "pipe"],
     });
     let output = "";
+    let timedOut = false;
+    let cancelled = false;
+    let settled = false;
+    let forceKill: NodeJS.Timeout | undefined;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGTERM");
+      forceKill = setTimeout(() => child.kill("SIGKILL"), 250);
+    }, timeoutMs);
+    const abort = (): void => {
+      cancelled = true;
+      child.kill("SIGTERM");
+      forceKill = setTimeout(() => child.kill("SIGKILL"), 250);
+    };
+    signal.addEventListener("abort", abort, { once: true });
     child.stdout.on("data", (chunk: Buffer) => {
       const remaining = Math.max(0, maxBytes - Buffer.byteLength(output));
       output += chunk.subarray(0, remaining).toString("utf8");
@@ -36,14 +69,28 @@ async function readOnlyGit(
       const remaining = Math.max(0, maxBytes - Buffer.byteLength(output));
       output += chunk.subarray(0, remaining).toString("utf8");
     });
-    child.once("error", reject);
+    child.once("error", (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      if (forceKill) clearTimeout(forceKill);
+      signal.removeEventListener("abort", abort);
+      reject(error);
+    });
     child.once("close", (exitCode) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      if (forceKill) clearTimeout(forceKill);
+      signal.removeEventListener("abort", abort);
       resolve({
         content: output,
         isError: false,
         metadata: audit(context, operation, {
           exitCode: exitCode ?? -1,
           readOnly: true,
+          timedOut,
+          cancelled,
         }),
       });
     });
@@ -52,32 +99,32 @@ async function readOnlyGit(
 
 export function gitStatus(
   context: FinalToolContext,
-  maxOutputBytes = 64 * 1024,
+  options: GitToolOptions = {},
 ): Promise<FinalToolResult> {
-  return readOnlyGit(["status", "--short"], context, "git-status", maxOutputBytes);
+  return readOnlyGit(["status", "--short"], context, "git-status", options);
 }
 
 export function gitDiff(
   context: FinalToolContext,
-  maxOutputBytes = 64 * 1024,
+  options: GitToolOptions = {},
 ): Promise<FinalToolResult> {
   return readOnlyGit(
     ["diff", "--no-ext-diff", "--no-color"],
     context,
     "git-diff",
-    maxOutputBytes,
+    options,
   );
 }
 
 export function gitLog(
   context: FinalToolContext,
-  maxOutputBytes = 64 * 1024,
+  options: GitToolOptions = {},
 ): Promise<FinalToolResult> {
   return readOnlyGit(
     ["log", "-10", "--oneline", "--no-decorate"],
     context,
     "git-log",
-    maxOutputBytes,
+    options,
   );
 }
 
@@ -86,7 +133,7 @@ function gitTool(
   description: string,
   execute: (
     context: FinalToolContext,
-    maxOutputBytes: number,
+    options: GitToolOptions,
   ) => Promise<FinalToolResult>,
 ): FinalTool<GitInput> {
   return {
@@ -106,7 +153,7 @@ function gitTool(
         1,
         1024 * 1024,
       );
-      return execute(context, maxOutputBytes);
+      return execute(context, { maxOutputBytes });
     },
   };
 }

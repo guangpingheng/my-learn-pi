@@ -84,4 +84,27 @@ describe("final-agent approvals", () => {
     await expect(policy.approve("write:source.ts", {} as never)).resolves.toBe(true);
     expect(confirm).toHaveBeenCalledOnce();
   });
+
+  it("fails closed for delete and unknown operation prefixes in every mode", async () => {
+    for (const mode of ["safe", "auto-edit", "full-auto"] as const) {
+      const confirm = vi.fn(async () => true);
+      const policy = new ApprovalPolicy({
+        mode,
+        runMode: "implement",
+        prompter: { confirm },
+      });
+
+      expect(policy.canAutoApprove("delete:source.ts", mode)).toBe(false);
+      expect(policy.canAutoApprove("mystery:source.ts", mode)).toBe(false);
+      expect(policy.canAutoApprove({ kind: "delete" } as never, mode)).toBe(false);
+      expect(policy.canAutoApprove(null as never, mode)).toBe(false);
+      await expect(policy.approve("delete:source.ts", {} as never)).resolves.toBe(
+        false,
+      );
+      await expect(policy.approve("mystery:source.ts", {} as never)).resolves.toBe(
+        false,
+      );
+      expect(confirm).not.toHaveBeenCalled();
+    }
+  });
 });

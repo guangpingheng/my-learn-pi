@@ -1,9 +1,11 @@
 import type { JsonValue, ToolDefinition } from "../../../../src/protocol/messages.js";
 import type { ToolExecutionContext } from "../agent/task-loop.js";
 import { WorkspaceGuard } from "../workspace/workspace-guard.js";
+import type { ApplicationEvent } from "../tui/events.js";
 
 export interface FinalToolContext extends ToolExecutionContext {
   guard?: WorkspaceGuard;
+  emitUiEvent?: (event: ApplicationEvent) => Promise<void>;
 }
 
 export interface FinalToolResult {
@@ -56,7 +58,10 @@ export async function authorize(
   if (!context.approval) {
     throw new Error(`Approval required for ${operation}`);
   }
-  if (!(await context.approval.approve(operation, context))) {
+  await context.emitUiEvent?.({ type: "approval-request", operation });
+  const approved = await context.approval.approve(operation, context);
+  await context.emitUiEvent?.({ type: "approval-result", operation, approved });
+  if (!approved) {
     throw new Error(`Approval denied for ${operation}`);
   }
 }

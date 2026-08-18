@@ -11,6 +11,7 @@ import {
   type FinalToolContext,
   type FinalToolResult,
 } from "./tool-types.js";
+import { assertSafeCommand } from "./command-policy.js";
 
 export interface RunCommandInput {
   command: string | string[];
@@ -96,6 +97,7 @@ export async function runCommand(
   } else if (input.args !== undefined)
     throw new TypeError("args must be an array of strings");
   if (isDangerous(argv)) throw new DangerousCommandError(argv.join(" "));
+  assertSafeCommand(argv);
   const cwd = typeof input.cwd === "string" ? input.cwd : ".";
   const timeoutMs = boundedInteger(input, "timeoutMs", 120_000, 1, 120_000);
   const maxOutputBytes = boundedInteger(
@@ -105,8 +107,13 @@ export async function runCommand(
     1,
     1024 * 1024,
   );
+  if (context.signal.aborted) {
+    throw context.signal.reason ?? new Error("Command operation aborted");
+  }
   await authorize(context, `command:${argv.join(" ")}`);
-  const resolvedCwd = await workspaceGuard(context).assertCommandCwd(cwd);
+  const guard = workspaceGuard(context);
+  await guard.assertCommandCwd(cwd);
+  const resolvedCwd = await guard.revalidate(cwd);
   const started = Date.now();
 
   return await new Promise<FinalToolResult>((resolve, reject) => {
@@ -131,6 +138,7 @@ export async function runCommand(
     const onAbort = (): void => {
       cancelled = true;
       child.kill("SIGTERM");
+      killTimer = setTimeout(() => child.kill("SIGKILL"), 250);
     };
     context.signal.addEventListener("abort", onAbort, { once: true });
     child.stdout.on("data", (chunk: Buffer) => {

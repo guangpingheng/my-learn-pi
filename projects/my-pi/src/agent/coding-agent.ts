@@ -11,6 +11,7 @@ import {
 import type { SessionHandle, SessionManager } from "../session/session-manager.js";
 import { ResiliencePolicy } from "../resilience/policy.js";
 import type { AppConfig } from "../config/config.js";
+import type { ApplicationEvent } from "../tui/events.js";
 
 export interface RunOptions {
   sessionId?: string;
@@ -19,6 +20,7 @@ export interface RunOptions {
 }
 
 export type EventSink = (event: StreamEvent) => Promise<void>;
+export type UiEventSink = (event: ApplicationEvent) => Promise<void>;
 
 export interface CodingAgentOptions {
   config: AppConfig;
@@ -30,6 +32,7 @@ export interface CodingAgentOptions {
   approval?: ApprovalPolicy;
   extensionHostFactory?: () => ExtensionHost;
   eventSinkFactory?: () => EventSink;
+  uiEventSinkFactory?: () => UiEventSink;
 }
 
 class NoopExtensionHost implements ExtensionHost {
@@ -51,6 +54,7 @@ export class CodingAgent {
     const extensionHost =
       this.options.extensionHostFactory?.() ?? new NoopExtensionHost();
     const eventSink = this.options.eventSinkFactory?.();
+    const uiEventSink = this.options.uiEventSinkFactory?.();
     await extensionHost.emit({ type: "session-start", sessionId: session.id });
     const recovered = options.resume ? await session.recover() : undefined;
     const messages = recovered?.messages.length
@@ -93,6 +97,9 @@ export class CodingAgent {
           await eventSink?.(event);
         },
         persistMessage: (message: Message) => session.appendMessage(message),
+        emitUiEvent: async (event) => {
+          await uiEventSink?.(event);
+        },
       })) {
         if (event.type === "done") {
           reason = event.reason;

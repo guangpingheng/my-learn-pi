@@ -127,4 +127,25 @@ describe("project Pi TUI adapter", () => {
     handle.close();
     expect(state.tui?.stops).toBe(1);
   });
+
+  it("returns approval decisions through an injected prompter", async () => {
+    const confirm = vi.fn(
+      async (operation: { kind: string }) => operation.kind === "read",
+    );
+    const handle = await PiTuiAdapter.mount({
+      approvalPrompter: { confirm },
+    });
+
+    await expect(
+      handle.confirm({ kind: "read", description: "read source.ts" }),
+    ).resolves.toBe(true);
+    await expect(
+      handle.confirm({ kind: "write", description: "write source.ts" }),
+    ).resolves.toBe(false);
+    expect(confirm).toHaveBeenNthCalledWith(1, {
+      kind: "read",
+      description: "read source.ts",
+    });
+    handle.close();
+  });
 });

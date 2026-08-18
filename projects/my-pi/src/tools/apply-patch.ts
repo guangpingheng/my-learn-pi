@@ -1,6 +1,4 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
-
 import {
   audit,
   authorize,
@@ -12,6 +10,7 @@ import {
   type FinalToolResult,
 } from "./tool-types.js";
 import { writeFileAtomic } from "./write-file.js";
+import { readFileNoFollow } from "../workspace/workspace-guard.js";
 
 export interface PatchOperation {
   startLine: number;
@@ -35,8 +34,10 @@ export async function applyPatch(
   if (!Array.isArray(operations) || operations.length === 0) {
     throw new TypeError("operations must be a non-empty array");
   }
-  const resolved = await workspaceGuard(context).assertWritable(path);
-  const before = await readFile(resolved, "utf8");
+  const guard = workspaceGuard(context);
+  await guard.assertWritable(path);
+  const stablePath = await guard.revalidate(path);
+  const before = await readFileNoFollow(stablePath);
   if (
     input.expectedSha256 !== undefined &&
     (typeof input.expectedSha256 !== "string" ||
@@ -79,7 +80,7 @@ export async function applyPatch(
     );
   }
   await authorize(context, `patch:${path}`);
-  await writeFileAtomic(resolved, lines.join("\n"));
+  await writeFileAtomic(await guard.revalidate(path), lines.join("\n"));
   return {
     path,
     content: `Patched ${path}`,

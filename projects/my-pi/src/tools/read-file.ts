@@ -1,3 +1,4 @@
+import { constants } from "node:fs";
 import { open, stat } from "node:fs/promises";
 
 import type { JsonValue } from "../../../../src/protocol/messages.js";
@@ -25,9 +26,10 @@ export async function readFileTool(
   const path = requiredString(input, "path");
   const maxBytes = boundedInteger(input, "maxBytes", 64 * 1024, 1, 256 * 1024);
   const guard = workspaceGuard(context);
-  const resolved = await guard.assertReadable(path);
-  const details = await stat(resolved);
-  const handle = await open(resolved, "r");
+  await guard.assertReadable(path);
+  const stablePath = await guard.revalidate(path);
+  const details = await stat(stablePath);
+  const handle = await open(stablePath, constants.O_RDONLY | constants.O_NOFOLLOW);
   let bytes: Buffer;
   try {
     const buffer = Buffer.alloc(Math.min(details.size, maxBytes + 4));

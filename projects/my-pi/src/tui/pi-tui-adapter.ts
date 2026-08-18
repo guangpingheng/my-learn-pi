@@ -11,20 +11,22 @@ import {
 } from "@earendil-works/pi-tui";
 
 import type { StreamEvent } from "../../../../src/protocol/events.js";
+import type {
+  ApprovalOperation,
+  ApprovalPrompter,
+} from "../approvals/approval-policy.js";
+import type { ApplicationEvent } from "./events.js";
 
-export type PiTuiEvent =
-  | { type: "approval-request"; operation: string }
-  | { type: "tool-progress"; message: string }
-  | { type: "diff-summary"; summary: string }
-  | { type: "final-result"; summary: string };
+export type PiTuiEvent = ApplicationEvent;
 
 export interface PiTuiAdapterOptions {
   terminal?: Terminal;
   signal?: AbortSignal;
   onAbort?: () => void;
+  approvalPrompter?: ApprovalPrompter;
 }
 
-export interface PiTuiHandle {
+export interface PiTuiHandle extends ApprovalPrompter {
   consume(event: StreamEvent | PiTuiEvent): void;
   prompt(): Promise<string | null>;
   close(): void;
@@ -114,6 +116,11 @@ class MountedPiTui implements PiTuiHandle {
       case "approval-request":
         this.addText(`[approval] ${event.operation}`);
         break;
+      case "approval-result":
+        this.addText(
+          `[approval] ${event.operation} -> ${event.approved ? "approved" : "denied"}`,
+        );
+        break;
       case "tool-progress":
         this.addText(`[tool] ${event.message}`);
         break;
@@ -133,6 +140,19 @@ class MountedPiTui implements PiTuiHandle {
     return new Promise((resolve) => {
       this.pendingPrompt = resolve;
     });
+  }
+
+  public async confirm(operation: ApprovalOperation): Promise<boolean> {
+    if (this.closed || this.options.signal?.aborted) return false;
+    if (this.options.approvalPrompter) {
+      return this.options.approvalPrompter.confirm(operation);
+    }
+    const description =
+      operation.description ?? operation.command ?? operation.path ?? operation.kind;
+    this.addText(`[approval] ${description}`);
+    this.tui.requestRender();
+    const answer = await this.prompt();
+    return answer !== null && /^(?:y|yes)$/iu.test(answer.trim());
   }
 
   public close(): void {

@@ -1,7 +1,6 @@
 import {
   chmod,
   mkdir,
-  readFile as readTextFile,
   rename,
   stat,
   unlink,
@@ -20,6 +19,7 @@ import {
   type FinalToolResult,
 } from "./tool-types.js";
 import { WorkspaceGuard } from "../workspace/workspace-guard.js";
+import { readFileNoFollow } from "../workspace/workspace-guard.js";
 
 export interface WriteFileInput {
   path: string;
@@ -31,6 +31,9 @@ export async function writeFileAtomic(
   resolved: string,
   content: string,
 ): Promise<void> {
+  // The caller revalidates immediately before this compound operation. Atomic
+  // rename prevents partial files, but only an OS sandbox can close every
+  // concurrent parent-directory rename race around mkdir/stat/rename.
   const parent = dirname(resolved);
   await mkdir(parent, { recursive: true });
   let mode: number | undefined;
@@ -69,13 +72,14 @@ export async function writeFileTool(
     throw new RangeError("content exceeds the 1 MiB write limit");
   }
   const guard = context.guard ?? new WorkspaceGuard(context.workspaceRoot);
-  const resolved = await guard.assertWritable(path);
+  await guard.assertWritable(path);
+  let resolved = await guard.revalidate(path);
   const existed = await stat(resolved)
     .then(() => true)
     .catch(() => false);
   if (input.expectedContent !== undefined) {
     const current = await stat(resolved).then(
-      async () => readTextFile(resolved, "utf8"),
+      async () => readFileNoFollow(resolved),
       () => undefined,
     );
     if (current !== input.expectedContent) {
@@ -83,6 +87,7 @@ export async function writeFileTool(
     }
   }
   await authorize(context, `write:${path}`);
+  resolved = await guard.revalidate(path);
   await writeFileAtomic(resolved, content);
   return {
     path,

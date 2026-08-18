@@ -1,4 +1,5 @@
-import { lstat, realpath, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, open, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, win32 } from "node:path";
 
 export type WorkspaceOperation = "read" | "write" | "command-cwd";
@@ -22,6 +23,10 @@ function isWithin(root: string, candidate: string): boolean {
 function isSensitiveName(name: string): boolean {
   const lower = name.toLowerCase();
   return (
+    lower === ".git" ||
+    lower === ".gitmodules" ||
+    lower === ".gitconfig" ||
+    lower === ".git-credentials" ||
     lower === ".env" ||
     lower.startsWith(".env.") ||
     lower === ".aws" ||
@@ -93,6 +98,21 @@ async function assertNoSymlinkComponents(root: string, lexical: string): Promise
   }
 }
 
+function assertRelativePath(relativePath: string): void {
+  if (typeof relativePath !== "string" || relativePath.length === 0) {
+    throw new WorkspaceSecurityError(
+      "A non-empty relative path is required",
+      "invalid-path",
+    );
+  }
+  if (isAbsolute(relativePath) || win32.isAbsolute(relativePath)) {
+    throw new WorkspaceSecurityError(
+      `Absolute paths are not allowed: ${relativePath}`,
+      "invalid-path",
+    );
+  }
+}
+
 export class WorkspaceGuard {
   private readonly rootPromise: Promise<string>;
 
@@ -105,18 +125,7 @@ export class WorkspaceGuard {
   }
 
   public async resolve(relativePath: string): Promise<string> {
-    if (typeof relativePath !== "string" || relativePath.length === 0) {
-      throw new WorkspaceSecurityError(
-        "A non-empty relative path is required",
-        "invalid-path",
-      );
-    }
-    if (isAbsolute(relativePath) || win32.isAbsolute(relativePath)) {
-      throw new WorkspaceSecurityError(
-        `Absolute paths are not allowed: ${relativePath}`,
-        "invalid-path",
-      );
-    }
+    assertRelativePath(relativePath);
 
     const root = await this.rootPromise;
     const lexical = resolve(root, relativePath);
@@ -139,8 +148,36 @@ export class WorkspaceGuard {
     return candidate;
   }
 
+  /**
+   * Re-check a path immediately before opening or spawning. This closes the
+   * normal symlink-swap window, but cannot replace an OS sandbox against a
+   * concurrent attacker who can rename parent directories after this check.
+   */
+  public async revalidate(relativePath: string): Promise<string> {
+    assertRelativePath(relativePath);
+    const root = await this.rootPromise;
+    const lexical = resolve(root, relativePath);
+    if (!isWithin(root, lexical)) {
+      throw new WorkspaceSecurityError(
+        `Path is outside the workspace: ${relativePath}`,
+        "outside-workspace",
+      );
+    }
+    await assertNoSymlinkComponents(root, lexical);
+    const candidate = await realPathOrNearestExisting(lexical);
+    if (!isWithin(root, candidate)) {
+      throw new WorkspaceSecurityError(
+        `Resolved path is outside the workspace: ${relativePath}`,
+        "outside-workspace",
+      );
+    }
+    assertNotSensitive(root, lexical);
+    assertNotSensitive(root, candidate);
+    return candidate;
+  }
+
   public async assertReadable(path: string): Promise<string> {
-    const resolved = await this.resolve(path);
+    const resolved = await this.revalidate(path);
     const details = await stat(resolved);
     if (!details.isFile()) {
       throw new WorkspaceSecurityError(
@@ -152,7 +189,7 @@ export class WorkspaceGuard {
   }
 
   public async assertWritable(path: string): Promise<string> {
-    const resolved = await this.resolve(path);
+    const resolved = await this.revalidate(path);
     try {
       const details = await lstat(resolved);
       if (details.isDirectory() || details.isSymbolicLink()) {
@@ -170,7 +207,7 @@ export class WorkspaceGuard {
   }
 
   public async assertCommandCwd(path = "."): Promise<string> {
-    const resolved = await this.resolve(path);
+    const resolved = await this.revalidate(path);
     const details = await stat(resolved);
     if (!details.isDirectory()) {
       throw new WorkspaceSecurityError(
@@ -179,5 +216,14 @@ export class WorkspaceGuard {
       );
     }
     return resolved;
+  }
+}
+
+export async function readFileNoFollow(path: string): Promise<string> {
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    return await handle.readFile({ encoding: "utf8" });
+  } finally {
+    await handle.close();
   }
 }

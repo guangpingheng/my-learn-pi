@@ -50,16 +50,20 @@ export async function listWorkspaceFiles(
   rules: IgnoreRules = new IgnoreRules(),
   startPath = ".",
   maxFiles = 10_000,
+  signal?: AbortSignal,
 ): Promise<WorkspaceFile[]> {
   const files: WorkspaceFile[] = [];
   const start =
     startPath === "." ? "" : startPath.replaceAll("\\", "/").replace(/\/$/u, "");
 
-  async function visit(relativePath: string): Promise<void> {
-    if (files.length >= maxFiles || rules.isIgnored(relativePath)) {
+  async function visit(relativePath: string, isRoot = false): Promise<void> {
+    if (signal?.aborted) throw signal.reason ?? new Error("Workspace listing aborted");
+    if (files.length >= maxFiles || (!isRoot && rules.isIgnored(relativePath))) {
       return;
     }
-    const absolutePath = await guard.resolve(relativePath || ".");
+    // Revalidate on every descent; the directory entry may have changed since
+    // the parent was listed, so this is deliberately not just lexical joining.
+    const absolutePath = await guard.revalidate(relativePath || ".");
     const details = await stat(absolutePath);
     if (details.isFile()) {
       files.push({ path: relativePath || ".", absolutePath, size: details.size });
@@ -86,7 +90,7 @@ export async function listWorkspaceFiles(
     }
   }
 
-  await visit(start);
+  await visit(start, true);
   void root;
   return files;
 }
