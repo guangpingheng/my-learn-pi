@@ -24,9 +24,12 @@ export interface SearchMatch {
   text: string;
 }
 
+export type SearchTruncationReason = "max-results" | "traversal";
+
 export interface SearchFilesResult {
   matches: SearchMatch[];
   truncated: boolean;
+  truncationReason?: SearchTruncationReason;
 }
 
 export async function searchFiles(
@@ -71,11 +74,22 @@ export async function searchFiles(
         if (matches.length < maxResults) {
           matches.push({ path, line: lineIndex + 1, column: found + 1, text });
         } else {
-          return { matches, truncated: true };
+          return {
+            matches,
+            truncated: true,
+            truncationReason: "max-results",
+          };
         }
         offset = found + Math.max(needle.length, 1);
       }
     }
+  }
+  if (listed.truncated) {
+    return {
+      matches,
+      truncated: true,
+      truncationReason: "traversal",
+    };
   }
   return { matches, truncated: false };
 }

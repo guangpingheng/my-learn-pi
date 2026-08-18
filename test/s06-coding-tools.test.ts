@@ -17,7 +17,10 @@ import { WorkspaceGuard } from "../sessions/zh/s06-coding-tools/workspace-guard.
 import { listFiles } from "../sessions/zh/s06-coding-tools/list-files.js";
 import { readFile } from "../sessions/zh/s06-coding-tools/read-file.js";
 import { runCommand } from "../sessions/zh/s06-coding-tools/run-command.js";
-import { searchFiles } from "../sessions/zh/s06-coding-tools/search-files.js";
+import {
+  MAX_SEARCH_RESULTS,
+  searchFiles,
+} from "../sessions/zh/s06-coding-tools/search-files.js";
 import { writeFileAtomically } from "../sessions/zh/s06-coding-tools/write-file.js";
 
 const directories: string[] = [];
@@ -168,6 +171,28 @@ describe("S06 file tools", () => {
     ).resolves.toMatchObject({
       matches: [{ path: "one.txt" }],
       truncated: true,
+      truncationReason: "max-results",
+    });
+  });
+
+  it("reports traversal truncation when an uninspected file may contain a match", async () => {
+    const { root, context } = await workspace();
+    await Promise.all(
+      Array.from({ length: MAX_SEARCH_RESULTS + 1 }, (_, index) =>
+        writeFile(
+          join(root, `file-${String(index).padStart(4, "0")}.txt`),
+          index === MAX_SEARCH_RESULTS ? "needle\n" : "plain\n",
+          "utf8",
+        ),
+      ),
+    );
+
+    await expect(
+      searchFiles({ query: "needle", maxResults: 1 }, context),
+    ).resolves.toMatchObject({
+      matches: [],
+      truncated: true,
+      truncationReason: "traversal",
     });
   });
 
