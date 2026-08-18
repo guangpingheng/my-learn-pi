@@ -64,6 +64,32 @@ describe("S10 retry", () => {
     expect(sleep).not.toHaveBeenCalled();
   });
 
+  it("does not retry a timeout-looking HTTP 425 error", async () => {
+    let attempts = 0;
+    const sleep = vi.fn(async () => undefined);
+    const error = Object.assign(new Error("request ETIMEDOUT"), {
+      code: "ETIMEDOUT",
+      status: 425,
+    });
+
+    await expect(
+      retry(
+        async () => {
+          attempts += 1;
+          throw error;
+        },
+        {
+          maxAttempts: 4,
+          transientKinds: ["unknown", "transient-network"],
+          sleep,
+        },
+      ),
+    ).rejects.toMatchObject({ kind: "unknown", cause: error });
+
+    expect(attempts).toBe(1);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["authentication", "authentication"],
     ["permission", "permission"],
