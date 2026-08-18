@@ -73,6 +73,9 @@ export async function runAgentLoop(
 ): Promise<LoopResult> {
   const messages = [...initialMessages];
   const maxTurns = options.maxTurns ?? defaultMaxTurns;
+  if (!Number.isInteger(maxTurns) || maxTurns < 1) {
+    throw new RangeError("maxTurns must be a positive integer");
+  }
   let turns = 0;
 
   while (turns < maxTurns && !options.signal?.aborted) {
@@ -102,6 +105,9 @@ export async function runAgentLoop(
           });
         } else if (event.type === "done") {
           doneReason = event.reason;
+          if (isTerminalReason(doneReason)) {
+            break;
+          }
         }
 
         if (options.signal?.aborted) {
@@ -126,8 +132,14 @@ export async function runAgentLoop(
       }
 
       for (const toolCall of toolCalls) {
+        if (options.signal?.aborted) {
+          break;
+        }
         const result = await options.onToolCall(toolCall);
         appendToolMessage(messages, toolCall, result);
+      }
+      if (options.signal?.aborted) {
+        return { messages, turns, stopReason: "aborted" };
       }
       continue;
     }

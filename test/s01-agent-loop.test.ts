@@ -57,6 +57,27 @@ describe("S01 agent loop", () => {
     expect(provider.requests).toEqual([initialMessages]);
   });
 
+  it("stops consuming the provider after a terminal done event", async () => {
+    const provider = new ScriptedProvider([
+      [
+        { type: "done", reason: "stop" },
+        { type: "text-delta", text: "这段不应被消费" },
+      ],
+    ]);
+    const events: StreamEvent[] = [];
+
+    const result = await runAgentLoop(provider, [{ role: "user", content: "结束" }], {
+      onEvent: (event) => events.push(event),
+    });
+
+    expect(result).toEqual({
+      messages: [{ role: "user", content: "结束" }],
+      turns: 1,
+      stopReason: "stop",
+    });
+    expect(events).toEqual([{ type: "done", reason: "stop" }]);
+  });
+
   it("handles a tool call through the callback and continues with its result", async () => {
     const initialMessages: Message[] = [{ role: "user", content: "算一下" }];
     const toolCall: ToolCall = {
@@ -112,6 +133,56 @@ describe("S01 agent loop", () => {
     ]);
   });
 
+  it("does not invoke later tool callbacks after cancellation", async () => {
+    const controller = new AbortController();
+    const firstToolCall: ToolCall = {
+      id: "call-1",
+      name: "first",
+      arguments: "{}",
+    };
+    const secondToolCall: ToolCall = {
+      id: "call-2",
+      name: "second",
+      arguments: "{}",
+    };
+    const provider = new ScriptedProvider([
+      [
+        { type: "tool-call", ...firstToolCall },
+        { type: "tool-call", ...secondToolCall },
+        { type: "done", reason: "tool-call" },
+      ],
+    ]);
+    const handledCalls: ToolCall[] = [];
+
+    const result = await runAgentLoop(
+      provider,
+      [{ role: "user", content: "执行两个工具" }],
+      {
+        signal: controller.signal,
+        onToolCall: (toolCall) => {
+          handledCalls.push(toolCall);
+          controller.abort();
+          return "完成";
+        },
+      },
+    );
+
+    expect(handledCalls).toEqual([firstToolCall]);
+    expect(result).toEqual({
+      messages: [
+        { role: "user", content: "执行两个工具" },
+        {
+          role: "assistant",
+          content: "",
+          toolCalls: [firstToolCall, secondToolCall],
+        },
+        { role: "tool", toolCallId: "call-1", content: "完成" },
+      ],
+      turns: 1,
+      stopReason: "aborted",
+    });
+  });
+
   it("stops with max-turns when the model never reaches a terminal reason", async () => {
     const provider = new ScriptedProvider([
       [
@@ -133,6 +204,29 @@ describe("S01 agent loop", () => {
       turns: 2,
       stopReason: "max-turns",
     });
+  });
+
+  it("returns stream-ended when the provider ends without a done event", async () => {
+    const provider = new ScriptedProvider([[{ type: "text-delta", text: "流结束了" }]]);
+
+    const result = await runAgentLoop(provider, [{ role: "user", content: "继续" }]);
+
+    expect(result).toEqual({
+      messages: [
+        { role: "user", content: "继续" },
+        { role: "assistant", content: "流结束了" },
+      ],
+      turns: 1,
+      stopReason: "stream-ended",
+    });
+  });
+
+  it("rejects an invalid maxTurns value", async () => {
+    const provider = new ScriptedProvider([]);
+
+    await expect(
+      runAgentLoop(provider, [{ role: "user", content: "开始" }], { maxTurns: 0 }),
+    ).rejects.toThrow("maxTurns must be a positive integer");
   });
 
   it("stops after cancellation and keeps the partial assistant message", async () => {
