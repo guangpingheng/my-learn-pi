@@ -6,7 +6,7 @@
 
 - 把统一的 `Message` 和 `ToolDefinition` 映射为 OpenAI-compatible JSON。
 - 理解 SSE 为什么必须按“空行分隔的 record”解析，而不能假设一次网络 chunk 就是一条事件。
-- 将文本增量、工具调用增量、usage 和完成原因转换成共享的 `StreamEvent`。
+- 将文本增量、分片工具调用、usage 和完成原因转换成共享的 `StreamEvent`；每个模型工具调用最终只发出一个完整的 `tool-call` 事件。
 - 让认证错误和协议错误保持类型信息，并把 `AbortSignal` 传递到 native `fetch`。
 
 ## 数据流
@@ -24,7 +24,9 @@ SSE 字节块 ──► UTF-8 解码 ──► 空行分 record ──► JSON
                                       StreamEvent
 ```
 
-`src/llm/sse.ts` 会保留未完成的 UTF-8 字节和未完成的行。只有读到空行时才提交一个 record；注释行会被忽略，`data: [DONE]` 会结束解析。JSON 损坏会抛出 `SseProtocolError`，不会伪装成普通文本。
+`src/llm/sse.ts` 会保留未完成的 UTF-8 字节和未完成的行。只有读到空行时才提交一个 record；注释行会被忽略，`data: [DONE]` 会结束解析。JSON 损坏会抛出 `SseProtocolError`，不会伪装成普通文本。EOF 时如果没有空行结束当前 record，当前 record 会被丢弃。
+
+OpenAI 的 tool-call 通常跨多个 SSE record 传输。provider 按 `index` 保存每个调用的 id、名称和 arguments，并在 `finish_reason` 到达后合并 arguments，再发出一个完整的 `tool-call`。这样 S01 的 Agent Loop 可以把该事件直接当作一个完整调用；provider 仍然不负责校验或执行工具。
 
 ## 配置
 
@@ -88,6 +90,7 @@ provider 会发送 `Authorization: Bearer ...`，请求路径固定为 `${OPENAI
 - 把网络 chunk 当作完整 JSON：chunk 边界不等于 SSE record 边界。
 - 只按 `\n` 分割并忽略 `\r\n`：不同服务的换行格式可能不同。
 - 收到 `[DONE]` 后还继续读取：parser 应立即停止，provider 再发出统一的 `done` 事件。
+- 把每个 tool-call arguments chunk 当作独立调用：provider 会先按调用 index 聚合，S01 消费到的是一个完整调用。
 - 把 401 当作可重试网络错误：认证错误应直接返回，让调用方修复配置。
 - 把工具执行写进 provider：provider 只做协议转换，Tool Registry 属于后续章节。
 

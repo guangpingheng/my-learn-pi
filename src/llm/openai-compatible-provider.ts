@@ -17,9 +17,10 @@ interface JsonObject {
   [key: string]: unknown;
 }
 
-interface ToolCallIdentity {
+interface ToolCallState {
   id: string;
   name: string;
+  arguments: string;
 }
 
 function isObject(value: unknown): value is JsonObject {
@@ -161,7 +162,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
       throw new ProtocolError("OpenAI-compatible response has no body");
     }
 
-    const toolCallIdentities = new Map<number, ToolCallIdentity>();
+    const toolCalls = new Map<number, ToolCallState>();
     let finishReason = "stop";
 
     for await (const record of parseSseLines(responseChunks(response.body))) {
@@ -186,9 +187,9 @@ export class OpenAICompatibleProvider implements ModelProvider {
         yield { type: "text-delta", text };
       }
 
-      const toolCalls = delta?.tool_calls;
-      if (Array.isArray(toolCalls)) {
-        for (const value of toolCalls) {
+      const toolCallDeltas = delta?.tool_calls;
+      if (Array.isArray(toolCallDeltas)) {
+        for (const value of toolCallDeltas) {
           if (!isObject(value)) {
             throw new ProtocolError(
               "OpenAI-compatible tool call delta must be an object",
@@ -196,23 +197,27 @@ export class OpenAICompatibleProvider implements ModelProvider {
           }
           const index = typeof value.index === "number" ? value.index : 0;
           const functionValue = isObject(value.function) ? value.function : {};
-          const previous = toolCallIdentities.get(index);
-          const identity = {
-            id: asString(value.id) ?? previous?.id ?? "",
-            name: asString(functionValue.name) ?? previous?.name ?? "",
+          const previous = toolCalls.get(index) ?? {
+            id: "",
+            name: "",
+            arguments: "",
           };
-          toolCallIdentities.set(index, identity);
-          yield {
-            type: "tool-call",
-            id: identity.id,
-            name: identity.name,
-            arguments: asString(functionValue.arguments) ?? "",
-          };
+          toolCalls.set(index, {
+            id: asString(value.id) ?? previous.id,
+            name: asString(functionValue.name) ?? previous.name,
+            arguments: previous.arguments + (asString(functionValue.arguments) ?? ""),
+          });
         }
       }
 
       if (choice && typeof choice.finish_reason === "string") {
         finishReason = choice.finish_reason;
+        for (const [, toolCall] of [...toolCalls.entries()].sort(
+          ([left], [right]) => left - right,
+        )) {
+          yield { type: "tool-call", ...toolCall };
+        }
+        toolCalls.clear();
       }
 
       if (isObject(record.data.usage)) {
@@ -230,6 +235,11 @@ export class OpenAICompatibleProvider implements ModelProvider {
 
     if (signal?.aborted) {
       throw abortError(signal);
+    }
+    for (const [, toolCall] of [...toolCalls.entries()].sort(
+      ([left], [right]) => left - right,
+    )) {
+      yield { type: "tool-call", ...toolCall };
     }
     yield { type: "done", reason: finishReason };
   }

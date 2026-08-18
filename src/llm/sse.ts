@@ -113,8 +113,4 @@ export async function* parseSseLines(
   if (buffer.length > 0) {
     recordLines.push(buffer);
   }
-  const record = parseRecord(recordLines);
-  if (record && record !== "done") {
-    yield record;
-  }
 }

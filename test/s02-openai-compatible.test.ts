@@ -71,10 +71,18 @@ describe("SSE parser", () => {
       SseProtocolError,
     );
   });
+
+  it("discards a data record that has no blank-line terminator", async () => {
+    const records = await collect(
+      parseSseLines(chunks(['data: {"text":"unterminated"}'])),
+    );
+
+    expect(records).toEqual([]);
+  });
 });
 
 describe("OpenAI-compatible provider", () => {
-  it("maps requests and normalizes text, tool, usage, and done events", async () => {
+  it("maps requests and normalizes text, complete tool, usage, and done events", async () => {
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValue(
@@ -100,13 +108,7 @@ describe("OpenAI-compatible provider", () => {
         type: "tool-call",
         id: "call-1",
         name: "calculator",
-        arguments: '{"a":',
-      },
-      {
-        type: "tool-call",
-        id: "call-1",
-        name: "calculator",
-        arguments: "1}",
+        arguments: '{"a":1}',
       },
       { type: "usage", inputTokens: 3, outputTokens: 4 },
       { type: "done", reason: "tool_calls" },
