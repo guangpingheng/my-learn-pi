@@ -9,6 +9,7 @@ import type { StreamEvent } from "../src/protocol/events.js";
 import { JsonlSessionStore } from "../sessions/zh/s04-sessions/jsonl-session-store.js";
 import {
   recoverMessages,
+  SessionRecoveryError,
   type SessionEvent,
 } from "../sessions/zh/s04-sessions/session-types.js";
 import { runSessionAgentLoop } from "../sessions/zh/s04-sessions/main.js";
@@ -140,6 +141,29 @@ describe("S04 JSONL session store", () => {
     await expect(store.recover("invalid-payload")).rejects.toThrow(/line 1/);
   });
 
+  it("rejects an orphan tool result with a typed recovery error", async () => {
+    const root = await makeRoot();
+    const store = new JsonlSessionStore(root);
+    const orphan: SessionEvent = {
+      sessionId: "orphan-result",
+      timestamp: "2026-08-18T00:00:01.000Z",
+      type: "tool-result",
+      toolCallId: "missing-call",
+      result: "unexpected",
+    };
+    await writeFile(join(root, "orphan-result.jsonl"), `${JSON.stringify(orphan)}\n`);
+
+    await expect(store.recover("orphan-result")).rejects.toMatchObject({
+      name: "SessionRecoveryError",
+      code: "invalid-history",
+      eventIndex: 0,
+      sessionId: "orphan-result",
+    });
+    await expect(store.recover("orphan-result")).rejects.toBeInstanceOf(
+      SessionRecoveryError,
+    );
+  });
+
   it("serializes concurrent appends without interleaving lines", async () => {
     const root = await makeRoot();
     const store = new JsonlSessionStore(root);
@@ -150,6 +174,23 @@ describe("S04 JSONL session store", () => {
     const persisted = await store.read("parallel");
     expect(persisted).toHaveLength(events.length);
     expect(persisted).toEqual(events);
+  });
+
+  it("serializes appends from independent stores targeting the same session", async () => {
+    const root = await makeRoot();
+    const firstStore = new JsonlSessionStore(root);
+    const secondStore = new JsonlSessionStore(root);
+    const events = Array.from({ length: 40 }, (_, index) =>
+      event("shared-lock", index, { status: `event-${index}-${"x".repeat(512)}` }),
+    );
+
+    await Promise.all(
+      events.map((entry, index) =>
+        index % 2 === 0 ? firstStore.append(entry) : secondStore.append(entry),
+      ),
+    );
+
+    await expect(firstStore.read("shared-lock")).resolves.toEqual(events);
   });
 
   it("returns empty results for a missing session", async () => {
@@ -329,6 +370,57 @@ describe("S04 session loop", () => {
     ]);
   });
 
+  it("persists a tool-call turn correctly when the provider omits done", async () => {
+    const root = await makeRoot();
+    const store = new JsonlSessionStore(root);
+    const provider = new ScriptedProvider([
+      [
+        {
+          type: "tool-call",
+          id: "call-no-done",
+          name: "calculator",
+          arguments: '{"expression":"2 + 2"}',
+        },
+      ],
+      [
+        { type: "text-delta", text: "4" },
+        { type: "done", reason: "stop" },
+      ],
+    ]);
+
+    await runSessionAgentLoop(
+      provider,
+      "no-done-history",
+      [{ role: "user", content: "算一下" }],
+      { store },
+    );
+
+    const recovered = await store.recover("no-done-history");
+    expect(recovered.events.map(({ type }) => type)).toEqual([
+      "user-message",
+      "tool-call",
+      "assistant-message",
+      "tool-result",
+      "assistant-message",
+    ]);
+    expect(recovered.messages).toEqual([
+      { role: "user", content: "算一下" },
+      {
+        role: "assistant",
+        content: "",
+        toolCalls: [
+          {
+            id: "call-no-done",
+            name: "calculator",
+            arguments: '{"expression":"2 + 2"}',
+          },
+        ],
+      },
+      { role: "tool", toolCallId: "call-no-done", content: "4" },
+      { role: "assistant", content: "4" },
+    ]);
+  });
+
   it("persists provider failures as error events", async () => {
     const root = await makeRoot();
     const store = new JsonlSessionStore(root);
@@ -349,5 +441,26 @@ describe("S04 session loop", () => {
         { type: "error", message: "provider unavailable" },
       ],
     });
+  });
+
+  it("does not create an unhandled rejection when an append fails", async () => {
+    const root = await makeRoot();
+    const blockedRoot = join(root, "not-a-directory");
+    await writeFile(blockedRoot, "file");
+    const store = new JsonlSessionStore(blockedRoot);
+    const unhandled: unknown[] = [];
+    const listener = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", listener);
+
+    try {
+      await expect(store.append(event("failed", 1))).rejects.toThrow();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    } finally {
+      process.off("unhandledRejection", listener);
+    }
+
+    expect(unhandled).toEqual([]);
   });
 });

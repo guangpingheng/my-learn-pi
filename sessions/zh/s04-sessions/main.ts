@@ -52,6 +52,25 @@ export async function runSessionAgentLoop(
   let assistantContent = "";
   let assistantToolCalls: ToolCall[] = [];
   let persistedAssistantCount = 0;
+  const persistAssistantTurn = async (): Promise<void> => {
+    if (!assistantContent && assistantToolCalls.length === 0) {
+      return;
+    }
+    const assistantMessage: AssistantMessage = {
+      role: "assistant",
+      content: assistantContent,
+      ...(assistantToolCalls.length > 0 ? { toolCalls: assistantToolCalls } : {}),
+    };
+    await options.store.append({
+      sessionId,
+      timestamp: now(),
+      type: "assistant-message",
+      message: assistantMessage,
+    });
+    persistedAssistantCount += 1;
+    assistantContent = "";
+    assistantToolCalls = [];
+  };
   const result = await (async () => {
     try {
       return await runToolAgentLoop(provider, messages, {
@@ -72,6 +91,7 @@ export async function runSessionAgentLoop(
               toolCall,
             };
           } else if (event.type === "tool-result") {
+            await persistAssistantTurn();
             sessionEvent = {
               sessionId,
               timestamp: now(),
@@ -99,24 +119,7 @@ export async function runSessionAgentLoop(
             };
             errorWasPersisted = true;
           } else if (event.type === "done") {
-            if (assistantContent || assistantToolCalls.length > 0) {
-              const assistantMessage: AssistantMessage = {
-                role: "assistant",
-                content: assistantContent,
-                ...(assistantToolCalls.length > 0
-                  ? { toolCalls: assistantToolCalls }
-                  : {}),
-              };
-              await options.store.append({
-                sessionId,
-                timestamp: now(),
-                type: "assistant-message",
-                message: assistantMessage,
-              });
-              persistedAssistantCount += 1;
-            }
-            assistantContent = "";
-            assistantToolCalls = [];
+            await persistAssistantTurn();
           }
           if (sessionEvent) {
             await options.store.append(sessionEvent);

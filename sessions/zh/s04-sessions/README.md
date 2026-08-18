@@ -19,7 +19,8 @@ SessionEvent
 session-id.jsonl
     ├─ {"type":"user-message",...}\n
     ├─ {"type":"status",...}\n
-    ├─ {"type":"assistant-message",...}\n+    └─ {"type":"tool-result",...}\n
+    ├─ {"type":"assistant-message",...}\n
+    └─ {"type":"tool-result",...}\n
     │ 按行读取
     ▼
 recoverMessages(events) -> Message[] -> 下一次模型请求

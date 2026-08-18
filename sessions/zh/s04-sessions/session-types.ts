@@ -65,7 +65,73 @@ export interface RecoveredSession {
   truncated: boolean;
 }
 
+export class SessionRecoveryError extends Error {
+  public readonly code = "invalid-history" as const;
+
+  public constructor(
+    message: string,
+    public readonly sessionId: string,
+    public readonly eventIndex: number,
+  ) {
+    super(message);
+    this.name = "SessionRecoveryError";
+  }
+}
+
+export function validateSessionEvents(events: SessionEvent[]): void {
+  const toolCalls = new Set<string>();
+  const assistantToolCalls = new Set<string>();
+  const completedToolCalls = new Set<string>();
+  for (const [eventIndex, event] of events.entries()) {
+    if (event.type === "tool-call") {
+      if (toolCalls.has(event.toolCall.id)) {
+        throw new SessionRecoveryError(
+          `Duplicate tool call "${event.toolCall.id}"`,
+          event.sessionId,
+          eventIndex,
+        );
+      }
+      toolCalls.add(event.toolCall.id);
+    } else if (event.type === "assistant-message" && event.message.toolCalls) {
+      for (const toolCall of event.message.toolCalls) {
+        if (!toolCalls.has(toolCall.id)) {
+          throw new SessionRecoveryError(
+            `Assistant message references unknown tool call "${toolCall.id}"`,
+            event.sessionId,
+            eventIndex,
+          );
+        }
+        assistantToolCalls.add(toolCall.id);
+      }
+    } else if (event.type === "tool-result") {
+      if (!toolCalls.has(event.toolCallId)) {
+        throw new SessionRecoveryError(
+          `Tool result references unknown tool call "${event.toolCallId}"`,
+          event.sessionId,
+          eventIndex,
+        );
+      }
+      if (!assistantToolCalls.has(event.toolCallId)) {
+        throw new SessionRecoveryError(
+          `Tool result has no assistant message for tool call "${event.toolCallId}"`,
+          event.sessionId,
+          eventIndex,
+        );
+      }
+      if (completedToolCalls.has(event.toolCallId)) {
+        throw new SessionRecoveryError(
+          `Duplicate tool result for "${event.toolCallId}"`,
+          event.sessionId,
+          eventIndex,
+        );
+      }
+      completedToolCalls.add(event.toolCallId);
+    }
+  }
+}
+
 export function recoverMessages(events: SessionEvent[]): Message[] {
+  validateSessionEvents(events);
   const messages: Message[] = [];
   for (const event of events) {
     if (event.type === "user-message" || event.type === "assistant-message") {

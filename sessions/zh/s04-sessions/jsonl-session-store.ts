@@ -1,5 +1,5 @@
 import { mkdir, open, readdir, readFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, resolve } from "node:path";
 
 import type {
   RecoveredSession,
@@ -8,6 +8,8 @@ import type {
 } from "./session-types.js";
 import type { Message, ToolCall } from "../../../src/protocol/messages.js";
 import { recoverMessages } from "./session-types.js";
+
+const pendingAppends = new Map<string, Promise<void>>();
 
 export interface SessionStore {
   append(event: SessionEvent): Promise<void>;
@@ -93,23 +95,22 @@ function sessionIdFromFile(fileName: string): string | undefined {
 }
 
 export class JsonlSessionStore implements SessionStore {
-  private readonly pending = new Map<string, Promise<void>>();
-
   public constructor(private readonly dataRoot: string) {}
 
   public async append(event: SessionEvent): Promise<void> {
     this.assertSessionId(event.sessionId);
-    const previous = this.pending.get(event.sessionId);
-    const operation = (previous ?? Promise.resolve())
-      .catch(() => undefined)
-      .then(() => this.writeEvent(event));
-    const tracked = operation.finally(() => {
-      if (this.pending.get(event.sessionId) === tracked) {
-        this.pending.delete(event.sessionId);
+    const sessionPath = this.sessionPath(event.sessionId);
+    const previous = pendingAppends.get(sessionPath) ?? Promise.resolve();
+    const operation = previous.then(() => this.writeEvent(event));
+    const settled = operation.catch(() => undefined);
+    pendingAppends.set(sessionPath, settled);
+    try {
+      await operation;
+    } finally {
+      if (pendingAppends.get(sessionPath) === settled) {
+        pendingAppends.delete(sessionPath);
       }
-    });
-    this.pending.set(event.sessionId, tracked);
-    await operation;
+    }
   }
 
   public async read(sessionId: string): Promise<SessionEvent[]> {
@@ -231,7 +232,7 @@ export class JsonlSessionStore implements SessionStore {
   }
 
   private sessionPath(sessionId: string): string {
-    return join(this.dataRoot, `${sessionId}.jsonl`);
+    return resolve(this.dataRoot, `${sessionId}.jsonl`);
   }
 
   private assertSessionId(sessionId: string): void {
