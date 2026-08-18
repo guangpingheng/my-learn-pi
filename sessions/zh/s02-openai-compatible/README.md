@@ -26,7 +26,7 @@ SSE 字节块 ──► UTF-8 解码 ──► 空行分 record ──► JSON
 
 `src/llm/sse.ts` 会保留未完成的 UTF-8 字节和未完成的行。只有读到空行时才提交一个 record；注释行会被忽略，`data: [DONE]` 会结束解析。JSON 损坏会抛出 `SseProtocolError`，不会伪装成普通文本。EOF 时如果没有空行结束当前 record，当前 record 会被丢弃。
 
-OpenAI 的 tool-call 通常跨多个 SSE record 传输。provider 按 `index` 保存每个调用的 id、名称和 arguments，并在 `finish_reason` 到达后合并 arguments，再发出一个完整的 `tool-call`。这样 S01 的 Agent Loop 可以把该事件直接当作一个完整调用；provider 仍然不负责校验或执行工具。
+OpenAI 的 tool-call 通常跨多个 SSE record 传输。provider 按 `index` 保存每个调用的 id、名称和 arguments，并在 `finish_reason` 到达后合并 arguments，再发出一个完整的 `tool-call`。如果流在 `[DONE]` 结束时没有 `finish_reason`，但存在完整的工具调用，provider 会用 `tool_calls` 作为完成原因，让 S01 继续执行工具；没有工具调用的普通文本流仍默认使用 `stop`。provider 仍然不负责校验或执行工具。
 
 ## 配置
 

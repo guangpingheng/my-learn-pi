@@ -6,6 +6,8 @@ import {
 } from "../src/llm/openai-compatible-provider.js";
 import { parseSseLines, SseProtocolError } from "../src/llm/sse.js";
 import type { ModelRequest } from "../src/llm/provider.js";
+import type { ToolCall } from "../src/protocol/messages.js";
+import { runAgentLoop } from "../sessions/zh/s01-agent-loop/main.js";
 
 async function* chunks(values: Array<Uint8Array | string>) {
   yield* values;
@@ -145,6 +147,55 @@ describe("OpenAI-compatible provider", () => {
       ],
       stream: true,
       stream_options: { include_usage: true },
+    });
+  });
+
+  it("lets S01 execute a complete tool call when DONE has no finish reason", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        responseFromSse([
+          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-2","function":{"name":"calculator","arguments":"{\\"a\\":1}"}}]}}]}\n\n',
+          "data: [DONE]\n\n",
+        ]),
+      )
+      .mockResolvedValueOnce(
+        responseFromSse([
+          'data: {"choices":[{"delta":{"content":"完成"},"finish_reason":"stop"}]}\n\n',
+          "data: [DONE]\n\n",
+        ]),
+      );
+    const provider = new OpenAICompatibleProvider({
+      apiKey: "test-key",
+      baseUrl: "https://example.test/v1",
+      model: "test-model",
+      fetch: fetchMock,
+    });
+    const handled: ToolCall[] = [];
+
+    const result = await runAgentLoop(provider, [{ role: "user", content: "算一下" }], {
+      onToolCall: (toolCall) => {
+        handled.push(toolCall);
+        return "2";
+      },
+    });
+
+    expect(handled).toEqual([
+      { id: "call-2", name: "calculator", arguments: '{"a":1}' },
+    ]);
+    expect(result).toEqual({
+      messages: [
+        { role: "user", content: "算一下" },
+        {
+          role: "assistant",
+          content: "",
+          toolCalls: [{ id: "call-2", name: "calculator", arguments: '{"a":1}' }],
+        },
+        { role: "tool", toolCallId: "call-2", content: "2" },
+        { role: "assistant", content: "完成" },
+      ],
+      turns: 2,
+      stopReason: "stop",
     });
   });
 

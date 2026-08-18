@@ -163,7 +163,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
     }
 
     const toolCalls = new Map<number, ToolCallState>();
-    let finishReason = "stop";
+    let finishReason: string | undefined;
 
     for await (const record of parseSseLines(responseChunks(response.body))) {
       if (signal?.aborted) {
@@ -236,11 +236,14 @@ export class OpenAICompatibleProvider implements ModelProvider {
     if (signal?.aborted) {
       throw abortError(signal);
     }
+    if (toolCalls.size > 0 && finishReason === undefined) {
+      finishReason = "tool_calls";
+    }
     for (const [, toolCall] of [...toolCalls.entries()].sort(
       ([left], [right]) => left - right,
     )) {
       yield { type: "tool-call", ...toolCall };
     }
-    yield { type: "done", reason: finishReason };
+    yield { type: "done", reason: finishReason ?? "stop" };
   }
 }
