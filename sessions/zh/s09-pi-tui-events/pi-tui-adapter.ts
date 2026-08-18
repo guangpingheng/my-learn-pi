@@ -109,6 +109,11 @@ class MountedPiTui implements PiTuiHandle {
       case "usage":
         this.addText(`[usage] input=${event.inputTokens} output=${event.outputTokens}`);
         break;
+      case "retry":
+        this.addText(
+          `[retry] attempt=${event.attempt}/${event.maxAttempts} delay=${event.delayMs}ms kind=${event.errorKind} ${event.message}`,
+        );
+        break;
       case "error":
         this.addText(`[error] ${event.message}${event.retryable ? " (可重试)" : ""}`);
         break;

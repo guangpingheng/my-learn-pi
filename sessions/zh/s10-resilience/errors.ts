@@ -80,10 +80,16 @@ function classifyKind(
   status: number | undefined,
   message: string,
 ): AgentErrorKind {
-  if (status === 401 || status === 403) {
+  if (status === 401) {
     return "authentication";
   }
-  if (status === 408 || status === 425 || status === 429) {
+  if (status === 403) {
+    return "permission";
+  }
+  if (status === 408) {
+    return "transient-network";
+  }
+  if (status === 429) {
     return "rate-limit";
   }
   if (status !== undefined && status >= 500 && status <= 599) {

@@ -36,7 +36,14 @@ export async function retry<T>(
       return value;
     } catch (error: unknown) {
       const classified = classifyError(error);
-      if (attempt >= maxAttempts || !transientKinds.has(classified.kind)) {
+      const forbiddenKind =
+        classified.kind === "authentication" || classified.kind === "permission";
+      if (
+        attempt >= maxAttempts ||
+        forbiddenKind ||
+        classified.retryable === false ||
+        !transientKinds.has(classified.kind)
+      ) {
         throw classified;
       }
 

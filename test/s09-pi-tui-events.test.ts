@@ -159,6 +159,14 @@ describe("S09 Pi TUI adapter", () => {
         isError: true,
       },
       { type: "usage", inputTokens: 10, outputTokens: 4 },
+      {
+        type: "retry",
+        attempt: 1,
+        maxAttempts: 3,
+        delayMs: 10,
+        errorKind: "rate-limit",
+        message: "busy",
+      },
       { type: "done", reason: "stop" },
     ];
 
@@ -173,6 +181,7 @@ describe("S09 Pi TUI adapter", () => {
       "[tool-result] 内容",
       "[tool-error] 读取失败",
       "[usage] input=10 output=4",
+      "[retry] attempt=1/3 delay=10ms kind=rate-limit busy",
       "[done] stop",
     ]);
     expect(tuiState.tui?.renderCalls).toBe(events.length);

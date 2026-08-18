@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { StreamEvent } from "../src/protocol/events.js";
-import { BudgetError, classifyError } from "../sessions/zh/s10-resilience/errors.js";
+import {
+  AgentError,
+  BudgetError,
+  classifyError,
+} from "../sessions/zh/s10-resilience/errors.js";
 import { Budget } from "../sessions/zh/s10-resilience/budget.js";
 import { ResiliencePolicy } from "../sessions/zh/s10-resilience/policy.js";
 import { retry } from "../sessions/zh/s10-resilience/retry.js";
@@ -59,6 +63,32 @@ describe("S10 retry", () => {
     expect(attempts).toBe(1);
     expect(sleep).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["authentication", "authentication"],
+    ["permission", "permission"],
+    ["a non-retryable transient error", "transient-network"],
+  ] as const)(
+    "fails closed for %s even when configured as transient",
+    async (_description, kind) => {
+      let attempts = 0;
+      const sleep = vi.fn(async () => undefined);
+      const error = new AgentError("terminal", kind, { retryable: false });
+
+      await expect(
+        retry(
+          async () => {
+            attempts += 1;
+            throw error;
+          },
+          { maxAttempts: 4, transientKinds: [kind], sleep },
+        ),
+      ).rejects.toBe(error);
+
+      expect(attempts).toBe(1);
+      expect(sleep).not.toHaveBeenCalled();
+    },
+  );
 
   it("uses bounded exponential backoff and emits retry metadata", async () => {
     let attempts = 0;
@@ -158,6 +188,21 @@ describe("S10 retry", () => {
 });
 
 describe("S10 timeout and budgets", () => {
+  it("classifies permission and non-rate-limit HTTP statuses correctly", () => {
+    expect(
+      classifyError(Object.assign(new Error("forbidden"), { status: 403 })).kind,
+    ).toBe("permission");
+    expect(
+      classifyError(Object.assign(new Error("request timeout"), { status: 408 })).kind,
+    ).toBe("transient-network");
+    expect(
+      classifyError(Object.assign(new Error("too early"), { status: 425 })).kind,
+    ).toBe("unknown");
+    expect(
+      classifyError(Object.assign(new Error("too many"), { status: 429 })).kind,
+    ).toBe("rate-limit");
+  });
+
   it("classifies a timeout and aborts the operation signal", async () => {
     let scheduled: (() => void) | undefined;
     let receivedSignal: AbortSignal | undefined;
@@ -194,6 +239,16 @@ describe("S10 timeout and budgets", () => {
     expect(budget.remaining("output")).toBe(5);
     expect(() => budget.assertAvailable("request")).toThrow(BudgetError);
   });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5])(
+    "rejects invalid budget amount %s consistently",
+    (amount) => {
+      const budget = new Budget({ request: 10 });
+
+      expect(() => budget.consume("request", amount)).toThrow(RangeError);
+      expect(() => budget.assertAvailable("request", amount)).toThrow(RangeError);
+    },
+  );
 });
 
 describe("S10 serial lanes", () => {

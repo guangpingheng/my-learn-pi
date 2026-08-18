@@ -19,9 +19,7 @@ export class Budget {
   }
 
   public consume(kind: BudgetKind, amount: number): void {
-    if (!Number.isFinite(amount) || amount < 0) {
-      throw new RangeError("Budget amounts must be finite non-negative numbers");
-    }
+    assertValidAmount(amount);
     const used = this.used(kind);
     const limit = this.limits[kind] ?? Number.POSITIVE_INFINITY;
     const available = Math.max(0, limit - used);
@@ -32,6 +30,7 @@ export class Budget {
   }
 
   public assertAvailable(kind: BudgetKind, amount = 1): void {
+    assertValidAmount(amount);
     const used = this.used(kind);
     const limit = this.limits[kind] ?? Number.POSITIVE_INFINITY;
     const available = Math.max(0, limit - used);
@@ -49,5 +48,11 @@ export class Budget {
       0,
       (this.limits[kind] ?? Number.POSITIVE_INFINITY) - this.used(kind),
     );
+  }
+}
+
+function assertValidAmount(amount: number): void {
+  if (!Number.isInteger(amount) || amount < 0) {
+    throw new RangeError("Budget amounts must be finite non-negative integers");
   }
 }
