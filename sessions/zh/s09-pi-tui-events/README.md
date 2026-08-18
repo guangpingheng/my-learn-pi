@@ -14,6 +14,8 @@ S08 从零实现了一个最小终端渲染器。本章不再重写组件树、�
 
 仓库把官方包精确锁定为 `@earendil-works/pi-tui@0.84.2`：
 
+环境要求：Node.js `>=22.19.0`。这是官方 Pi TUI `0.84.2` 声明的最低版本；Node.js 22 的更早 patch 版本不在本章支持范围内。
+
 ```bash
 npm install
 npm test -- test/s09-pi-tui-events.test.ts

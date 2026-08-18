@@ -143,6 +143,7 @@ class MountedPiTui implements PiTuiHandle {
     if (this.options.signal && this.abortListener) {
       this.options.signal.removeEventListener("abort", this.abortListener);
     }
+    this.tui.renderNow();
     this.tui.stop();
   }
 

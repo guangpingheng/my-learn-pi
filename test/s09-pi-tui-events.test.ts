@@ -1,3 +1,7 @@
+import { spawn } from "node:child_process";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { StreamEvent } from "../src/protocol/events.js";
@@ -10,6 +14,7 @@ const tuiState = vi.hoisted(() => ({
         inputListener?: (data: string) => unknown;
         stopCalls: number;
         renderCalls: number;
+        renderNowCalls: number;
       }
     | undefined,
 }));
@@ -70,6 +75,7 @@ vi.mock("@earendil-works/pi-tui", () => {
     public children: unknown[] = [];
     public stopCalls = 0;
     public renderCalls = 0;
+    public renderNowCalls = 0;
     public inputListener?: (data: string) => unknown;
 
     public constructor() {
@@ -90,6 +96,10 @@ vi.mock("@earendil-works/pi-tui", () => {
 
     public requestRender(): void {
       this.renderCalls += 1;
+    }
+
+    public renderNow(): void {
+      this.renderNowCalls += 1;
     }
 
     public addInputListener(listener: (data: string) => unknown): () => void {
@@ -142,6 +152,12 @@ describe("S09 Pi TUI adapter", () => {
         arguments: '{"path":"README.md"}',
       },
       { type: "tool-result", id: "call-1", result: "内容" },
+      {
+        type: "tool-result",
+        id: "call-2",
+        result: "读取失败",
+        isError: true,
+      },
       { type: "usage", inputTokens: 10, outputTokens: 4 },
       { type: "done", reason: "stop" },
     ];
@@ -155,6 +171,7 @@ describe("S09 Pi TUI adapter", () => {
       "[status] 运行中",
       '[tool-call] read-file {"path":"README.md"}',
       "[tool-result] 内容",
+      "[tool-error] 读取失败",
       "[usage] input=10 output=4",
       "[done] stop",
     ]);
@@ -195,5 +212,34 @@ describe("S09 Pi TUI adapter", () => {
     handle.close();
     handle.close();
     expect(tuiState.tui?.stopCalls).toBe(1);
+  });
+
+  it("flushes final output before closing a piped S09 process", async () => {
+    const repositoryRoot = resolve(fileURLToPath(import.meta.url), "../..");
+    const tsx = resolve(repositoryRoot, "node_modules/.bin/tsx");
+    const entrypoint = resolve(repositoryRoot, "sessions/zh/s09-pi-tui-events/main.ts");
+    const child = spawn(process.execPath, [tsx, entrypoint], {
+      cwd: repositoryRoot,
+      env: { ...process.env, TERM: "xterm-256color" },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString();
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString();
+    });
+
+    const exitCode = await new Promise<number | null>((resolveExit) => {
+      child.once("close", resolveExit);
+      child.stdin.end("piped input\n");
+    });
+
+    expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" });
+    expect(stdout).toContain("收到输入: piped input");
+    expect(stdout).toContain("这是官方 Pi TUI 适配层示例。");
+    expect(stdout).toContain("[done] stop");
   });
 });

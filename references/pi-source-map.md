@@ -7,19 +7,19 @@
 - repository: `https://github.com/earendil-works/pi.git`
 - repository directory: `packages/tui`
 
-安装包中的 declaration source map 把 `dist/index.d.ts` 指回 `../src/index.ts`。下面的路径按官方仓库的 `packages/tui/src` 组织，链接使用仓库默认分支，具体版本以本项目锁定的 npm 包为准。
+安装包中的 declaration source map 把 `dist/index.d.ts` 指回 `../src/index.ts`。下面的路径按官方仓库 `v0.84.2` tag 的 `packages/tui/src` 组织，避免 source map 随默认分支漂移。
 
 ## Entry Points
 
 | 本章关注的 API | Pi 源码入口 | 作用 |
 | --- | --- | --- |
-| `TUI`、`Component`、`Container` | [`packages/tui/src/tui.ts`](https://github.com/earendil-works/pi/tree/main/packages/tui/src/tui.ts) | 组件契约、组件树、焦点、输入监听、render 请求和 stop 生命周期 |
-| `TuiMainScreen` | [`packages/tui/src/tui-main-screen.ts`](https://github.com/earendil-works/pi/tree/main/packages/tui/src/tui-main-screen.ts) | 主终端屏幕的差分渲染和 scrollback 行为 |
-| `TuiAltScreen` | [`packages/tui/src/tui-alt-screen.ts`](https://github.com/earendil-works/pi/tree/main/packages/tui/src/tui-alt-screen.ts) | 备用屏幕 viewport、布局和应用自有滚动 |
-| `ProcessTerminal`、`Terminal` | [`packages/tui/src/terminal.ts`](https://github.com/earendil-works/pi/tree/main/packages/tui/src/terminal.ts) | stdin/stdout、raw mode、resize、光标与终端恢复 |
-| `Text`、`Input` | [`packages/tui/src/components/text.ts`](https://github.com/earendil-works/pi/tree/main/packages/tui/src/components/text.ts)、[`components/input.ts`](https://github.com/earendil-works/pi/tree/main/packages/tui/src/components/input.ts) | 文本组件和可聚焦的行编辑组件 |
-| `Key`、`matchesKey` | [`packages/tui/src/keys.ts`](https://github.com/earendil-works/pi/tree/main/packages/tui/src/keys.ts) | 将原始终端输入识别为 Ctrl-C、Enter 等键 |
-| 包的 re-export surface | [`packages/tui/src/index.ts`](https://github.com/earendil-works/pi/tree/main/packages/tui/src/index.ts) | 对外暴露组件、TUI、终端和工具函数 |
+| `TUI`、`Component`、`Container` | [`packages/tui/src/tui.ts`](https://github.com/earendil-works/pi/tree/v0.84.2/packages/tui/src/tui.ts) | 组件契约、组件树、焦点、输入监听、render 请求和 stop 生命周期 |
+| `TuiMainScreen` | [`packages/tui/src/tui-main-screen.ts`](https://github.com/earendil-works/pi/tree/v0.84.2/packages/tui/src/tui-main-screen.ts) | 主终端屏幕的差分渲染和 scrollback 行为 |
+| `TuiAltScreen` | [`packages/tui/src/tui-alt-screen.ts`](https://github.com/earendil-works/pi/tree/v0.84.2/packages/tui/src/tui-alt-screen.ts) | 备用屏幕 viewport、布局和应用自有滚动 |
+| `ProcessTerminal`、`Terminal` | [`packages/tui/src/terminal.ts`](https://github.com/earendil-works/pi/tree/v0.84.2/packages/tui/src/terminal.ts) | stdin/stdout、raw mode、resize、光标与终端恢复 |
+| `Text`、`Input` | [`packages/tui/src/components/text.ts`](https://github.com/earendil-works/pi/tree/v0.84.2/packages/tui/src/components/text.ts)、[`components/input.ts`](https://github.com/earendil-works/pi/tree/v0.84.2/packages/tui/src/components/input.ts) | 文本组件和可聚焦的行编辑组件 |
+| `Key`、`matchesKey` | [`packages/tui/src/keys.ts`](https://github.com/earendil-works/pi/tree/v0.84.2/packages/tui/src/keys.ts) | 将原始终端输入识别为 Ctrl-C、Enter 等键 |
+| 包的 re-export surface | [`packages/tui/src/index.ts`](https://github.com/earendil-works/pi/tree/v0.84.2/packages/tui/src/index.ts) | 对外暴露组件、TUI、终端和工具函数 |
 
 官方 README 也明确展示了典型生命周期：创建 `ProcessTerminal`，创建 `TuiMainScreen`，添加组件，设置焦点，调用 `start()`，最后调用 `stop()`。S09 的 compile-only probe 只用这些公开导出验证版本兼容，随后已删除，不把探针混入教学运行时。
 
