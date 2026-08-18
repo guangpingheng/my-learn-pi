@@ -35,6 +35,9 @@ export class ResiliencePolicy {
     operation: (signal: AbortSignal) => Promise<T> | T,
     callerSignal?: AbortSignal,
   ): Promise<T> {
+    if (callerSignal?.aborted) {
+      throw abortReason(callerSignal);
+    }
     const deadline = this.createDeadline(callerSignal);
     const operationResult = Promise.resolve().then(() => operation(deadline.signal));
     try {
@@ -52,6 +55,9 @@ export class ResiliencePolicy {
     operation: (signal: AbortSignal) => AsyncIterable<T>,
     callerSignal?: AbortSignal,
   ): AsyncIterable<T> {
+    if (callerSignal?.aborted) {
+      throw abortReason(callerSignal);
+    }
     const deadline = this.createDeadline(callerSignal);
     let iterator: AsyncIterator<T> | undefined;
     try {
@@ -130,4 +136,8 @@ interface Deadline {
   timeoutPromise: Promise<never>;
   callerAbortPromise: Promise<never>;
   cleanup: () => void;
+}
+
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException("The operation was aborted", "AbortError");
 }

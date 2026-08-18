@@ -8,6 +8,7 @@ import type { ModelProvider, ModelRequest } from "../../../src/llm/provider.js";
 import type { StreamEvent } from "../../../src/protocol/events.js";
 import { createApp } from "../src/app.js";
 import { resolveConfig } from "../src/config/config.js";
+import { ResiliencePolicy } from "../src/resilience/policy.js";
 import type {
   ApprovalPolicy,
   ExtensionHost,
@@ -426,6 +427,192 @@ describe("my-pi coding agent", () => {
       }),
     );
     expect(events.at(-1)).toEqual({ type: "done", reason: "repair-budget-exhausted" });
+  });
+
+  it("enforces the repair budget before test calls on later turns", async () => {
+    const workspaceRoot = await mkdtemp(join(tmpdir(), "my-pi-cross-turn-budget-"));
+    const sessionRoot = await mkdtemp(
+      join(tmpdir(), "my-pi-cross-turn-budget-sessions-"),
+    );
+    roots.push(workspaceRoot, sessionRoot);
+    const provider = new ScriptedProvider([
+      response(
+        {
+          type: "tool-call",
+          id: "initial-test",
+          name: "run_command",
+          arguments: JSON.stringify({ command: "npm test" }),
+        },
+        { type: "done", reason: "tool_calls" },
+      ),
+      response(
+        {
+          type: "tool-call",
+          id: "later-test",
+          name: "run_command",
+          arguments: JSON.stringify({ command: "npm test" }),
+        },
+        { type: "done", reason: "tool_calls" },
+      ),
+    ]);
+    let testCalls = 0;
+    const app = createApp({
+      config: resolveConfig(
+        [
+          "--workspace",
+          workspaceRoot,
+          "--session-root",
+          sessionRoot,
+          "--repair-budget",
+          "1",
+        ],
+        {},
+        {},
+      ),
+      provider,
+      registry: {
+        schemas: () => [],
+        execute: async (): Promise<ToolExecutionResult> => {
+          testCalls += 1;
+          return {
+            content: `failure-${testCalls}`,
+            isError: true,
+            metadata: { kind: "test-failure", exitCode: 1 },
+          };
+        },
+      },
+    });
+
+    const events: StreamEvent[] = [];
+    for await (const event of app.agent.run("do not rerun after budget", {
+      sessionId: "cross-turn",
+    })) {
+      events.push(event);
+    }
+
+    expect(provider.requests).toHaveLength(2);
+    expect(testCalls).toBe(1);
+    expect(events.at(-1)).toEqual({ type: "done", reason: "repair-budget-exhausted" });
+  });
+
+  it("stops later tool calls after caller cancellation and skips pre-aborted operations", async () => {
+    const workspaceRoot = await mkdtemp(join(tmpdir(), "my-pi-cancel-tools-"));
+    const sessionRoot = await mkdtemp(join(tmpdir(), "my-pi-cancel-tools-sessions-"));
+    roots.push(workspaceRoot, sessionRoot);
+    const controller = new AbortController();
+    const provider = new ScriptedProvider([
+      response(
+        { type: "tool-call", id: "first-tool", name: "first", arguments: "{}" },
+        { type: "tool-call", id: "second-tool", name: "second", arguments: "{}" },
+        { type: "done", reason: "tool_calls" },
+      ),
+    ]);
+    const executed: string[] = [];
+    const app = createApp({
+      config: resolveConfig(
+        ["--workspace", workspaceRoot, "--session-root", sessionRoot],
+        {},
+        {},
+      ),
+      provider,
+      registry: {
+        schemas: () => [],
+        execute: async (name): Promise<ToolExecutionResult> => {
+          executed.push(name);
+          controller.abort();
+          return { content: "cancelled", isError: false };
+        },
+      },
+    });
+
+    const events: StreamEvent[] = [];
+    for await (const event of app.agent.run("cancel between tools", {
+      sessionId: "cancel-tools",
+      signal: controller.signal,
+    })) {
+      events.push(event);
+    }
+
+    expect(executed).toEqual(["first"]);
+    expect(events.at(-1)).toEqual({ type: "done", reason: "aborted" });
+
+    const policy = new ResiliencePolicy();
+    const preAborted = new AbortController();
+    preAborted.abort(new Error("already cancelled"));
+    let invoked = false;
+    await expect(
+      policy.run(() => {
+        invoked = true;
+        return "unexpected";
+      }, preAborted.signal),
+    ).rejects.toThrow("already cancelled");
+    expect(invoked).toBe(false);
+  });
+
+  it("falls back safely when tool metadata contains circular and non-JSON values", async () => {
+    const workspaceRoot = await mkdtemp(join(tmpdir(), "my-pi-metadata-fallback-"));
+    const sessionRoot = await mkdtemp(
+      join(tmpdir(), "my-pi-metadata-fallback-sessions-"),
+    );
+    roots.push(workspaceRoot, sessionRoot);
+    const provider = new ScriptedProvider([
+      response(
+        { type: "tool-call", id: "metadata-tool", name: "run_test", arguments: "{}" },
+        { type: "done", reason: "tool_calls" },
+      ),
+      response(
+        { type: "text-delta", text: "stopped" },
+        { type: "done", reason: "stop" },
+      ),
+    ]);
+    const metadata: Record<string, unknown> = {
+      kind: "test-failure",
+      exitCode: 1,
+      bigint: 7n,
+    };
+    metadata.circular = metadata;
+    const app = createApp({
+      config: resolveConfig(
+        ["--workspace", workspaceRoot, "--session-root", sessionRoot],
+        {},
+        {},
+      ),
+      provider,
+      registry: {
+        schemas: () => [],
+        execute: async (): Promise<ToolExecutionResult> => ({
+          content: "diagnostics",
+          isError: true,
+          metadata,
+        }),
+      },
+    });
+
+    const events: StreamEvent[] = [];
+    for await (const event of app.agent.run("preserve diagnostics", {
+      sessionId: "metadata",
+    })) {
+      events.push(event);
+    }
+
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "tool-result",
+        metadata: {
+          kind: "test-failure",
+          exitCode: 1,
+          bigint: "7n",
+          circular: "[Circular]",
+        },
+      }),
+    );
+    expect(events.at(-1)).toEqual({ type: "done", reason: "failed" });
+    expect(
+      events.some(
+        (event) =>
+          event.type === "text-delta" && event.text.includes('"status":"failed"'),
+      ),
+    ).toBe(true);
   });
 
   it("times out non-cooperative provider and tool operations", async () => {

@@ -123,3 +123,50 @@ S11 Production-Oriented Coding Agent
 - Timeout returns control to the agent loop, but a non-cooperative underlying provider or tool may continue in the background until it honors the propagated abort signal; the core does not forcibly terminate arbitrary user code.
 - Final tools, concrete approval policy, CLI argument handling, and TUI rendering remain intentionally injectable Task 13 work.
 - No live-provider smoke test was run; all verification is deterministic and offline by design.
+
+## Remaining Review Fixes
+
+1. Repair gating now checks remaining repair budget before every test or repair-named tool call, including calls emitted on later provider turns. Read-only investigation tools remain available after the budget is exhausted.
+2. The task loop checks the caller signal before each tool call, so cancellation during one tool prevents later calls from starting. `ResiliencePolicy.run()` and `.stream()` reject immediately for an already-aborted caller signal without invoking their operation callback.
+3. `stableMetadata()` now converts BigInt, undefined, functions, symbols, non-finite numbers, and circular references to deterministic strings. Serialization failures return a `serializationError` metadata object instead of throwing, preserving final-summary emission.
+
+## Remaining Review Regression Output
+
+`npm test -- projects/my-pi/test/coding-agent.test.ts`
+
+```text
+Test Files  1 passed (1)
+Tests  9 passed (9)
+```
+
+The added regression cases are:
+
+- `enforces the repair budget before test calls on later turns`
+- `stops later tool calls after caller cancellation and skips pre-aborted operations`
+- `falls back safely when tool metadata contains circular and non-JSON values`
+
+`npm test`
+
+```text
+Test Files  12 passed (12)
+Tests  116 passed (116)
+```
+
+`npm run check`
+
+```text
+> tsc --noEmit
+> eslint .
+> prettier --check "**/*.{json,mjs,ts,tsx}"
+Checking formatting...
+All matched files use Prettier code style!
+```
+
+`npm run s11 -- --help` continued to print the S11 usage text without credentials or network access.
+
+## Updated Self-Review
+
+- Repair budget enforcement is cross-turn and occurs before execution, not only after a result returns.
+- Cancellation is checked at the tool-loop boundary and at the resilience-operation boundary.
+- Pre-aborted policy calls do not invoke provider or tool callbacks.
+- Circular and non-JSON metadata cannot prevent event persistence or the final summary.

@@ -112,16 +112,49 @@ function isTestCall(toolCall: ToolCall): boolean {
   }
 }
 
+function isRepairCall(toolCall: ToolCall): boolean {
+  return /(write|edit|patch|apply|repair)/u.test(toolCall.name.toLowerCase());
+}
+
 function stableMetadata(
   metadata: Record<string, unknown> | undefined,
 ): Record<string, JsonValue> | undefined {
   if (!metadata) {
     return undefined;
   }
-  const encoded = JSON.stringify(metadata);
-  return encoded === undefined
-    ? undefined
-    : (JSON.parse(encoded) as Record<string, JsonValue>);
+  try {
+    const seen = new WeakSet<object>();
+    const encoded = JSON.stringify(metadata, (_key, value: unknown) => {
+      if (typeof value === "bigint") {
+        return `${value}n`;
+      }
+      if (typeof value === "undefined") {
+        return "[undefined]";
+      }
+      if (typeof value === "function") {
+        return `[Function ${value.name || "anonymous"}]`;
+      }
+      if (typeof value === "symbol") {
+        return value.toString();
+      }
+      if (typeof value === "number" && !Number.isFinite(value)) {
+        return String(value);
+      }
+      if (typeof value === "object" && value !== null) {
+        if (seen.has(value)) {
+          return "[Circular]";
+        }
+        seen.add(value);
+      }
+      return value;
+    });
+    if (encoded === undefined) {
+      return { serializationError: "metadata is not serializable" };
+    }
+    return JSON.parse(encoded) as Record<string, JsonValue>;
+  } catch {
+    return { serializationError: "metadata serialization failed" };
+  }
 }
 
 export class TaskLoop {
@@ -228,11 +261,15 @@ export class TaskLoop {
         break;
       }
 
-      let testFailuresThisTurn = 0;
       for (const toolCall of toolCalls) {
+        if (context.signal.aborted) {
+          status = "failed";
+          terminalReason = "aborted";
+          break;
+        }
         if (
-          isTestCall(toolCall) &&
-          testFailuresThisTurn > 0 &&
+          (isTestCall(toolCall) || isRepairCall(toolCall)) &&
+          state.testPassed === false &&
           context.policy.budget.remaining("repair") === 0
         ) {
           status = "budget-exhausted";
@@ -287,7 +324,6 @@ export class TaskLoop {
         await context.persistMessage?.(toolMessage);
 
         if (isTestFailure(result)) {
-          testFailuresThisTurn += 1;
           state.testPassed = false;
           state.failures.push(result.content);
           try {
