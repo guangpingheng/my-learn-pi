@@ -4,6 +4,7 @@ export type StreamEvent =
   | ToolResultEvent
   | UsageEvent
   | StatusEvent
+  | RetryEvent
   | ErrorEvent
   | DoneEvent;
 
@@ -37,6 +38,16 @@ export interface UsageEvent {
 export interface StatusEvent {
   type: "status";
   status: string;
+}
+
+export interface RetryEvent {
+  type: "retry";
+  attempt: number;
+  maxAttempts: number;
+  delayMs: number;
+  errorKind: string;
+  message: string;
+  elapsedMs?: number;
 }
 
 export interface ErrorEvent {
