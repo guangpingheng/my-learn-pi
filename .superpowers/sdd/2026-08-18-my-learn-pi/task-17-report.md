@@ -5,9 +5,11 @@ Scope: Public GitHub repository creation and push for `guangpingheng/my-learn-pi
 
 ## Status
 
-Blocked before remote creation. No GitHub repository was created, no remote was added, and no commit was pushed.
+Completed. The public GitHub repository was created and commit `ef415e209cd7503665c637cdfcb829aa9c72ae45` was published on remote `main`.
 
-## Pre-Remote Checks
+## Initial Attempt Evidence
+
+The initial attempt was blocked before remote creation. The evidence below is retained from that attempt.
 
 ### Working tree and branch
 
@@ -71,16 +73,63 @@ npm run docs:smoke
   Documentation smoke passed: 11 chapters, 105 npm commands, 122 tracked files.
 ```
 
-## Remote Result
+## Publication Verification
 
-Repository URL: not available; repository creation was blocked because `gh` is unavailable and the branch does not match the brief's expected `main` state.
+### Repository metadata
 
-Remote verification was not possible because no repository was created.
+Command:
+
+```text
+gh repo view guangpingheng/my-learn-pi --json nameWithOwner,isPrivate,url,defaultBranchRef
+```
+
+Result:
+
+```json
+{"defaultBranchRef":{"name":"main"},"isPrivate":false,"nameWithOwner":"guangpingheng/my-learn-pi","url":"https://github.com/guangpingheng/my-learn-pi"}
+```
+
+### Remote branch
+
+Command:
+
+```text
+git ls-remote --heads origin
+```
+
+Result:
+
+```text
+ef415e209cd7503665c637cdfcb829aa9c72ae45	refs/heads/main
+```
+
+### Working tree and branch tracking
+
+Commands:
+
+```text
+git status --short --branch
+git branch -vv
+git rev-parse --abbrev-ref --symbolic-full-name @{u}
+```
+
+Results:
+
+```text
+## feature/my-learn-pi...origin/main
+* feature/my-learn-pi ef415e2 [origin/main] docs: record task 17 release blocker
++ main                f2d6df2 (/Users/likunming/workspaces/ai/others/learn-pi) chore: ignore local worktrees
+origin/main
+```
+
+The worktree is clean. `feature/my-learn-pi` tracks `origin/main` and is at the published commit; the separate local `main` branch was not modified.
 
 ## Final Commit
 
-The implementation commit before this report was `20c15aa81dd4f6dd8aa26100e9d7a388107eaacd` (`docs: complete learning guide and ci`). This report is the only file added for Task 17.
+The published commit is `ef415e209cd7503665c637cdfcb829aa9c72ae45` (`docs: record task 17 release blocker`). This corrected report is the only file changed for the Task 17 finalization.
 
-## Concerns
+## Final Result
 
-Install GitHub CLI, authenticate an account with repository-creation permission under `guangpingheng`, and resolve whether the completed `feature/my-learn-pi` branch should be promoted to `main` before retrying the brief's create, push, and metadata-verification commands.
+Repository URL: https://github.com/guangpingheng/my-learn-pi
+
+The repository is public, `main` is the default branch, and the published `main` ref matches the final implementation commit.
