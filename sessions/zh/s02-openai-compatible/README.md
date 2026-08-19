@@ -52,10 +52,11 @@ OPENAI_MODEL=gpt-4o-mini
 ## 运行和测试
 
 ```bash
-npm install
+npm ci
 npm test -- test/s02-openai-compatible.test.ts
 npm run typecheck
 npm run lint
+npm run format:check
 npm run s02 -- --help
 npm run s02 -- "请用三句话说明 SSE 的作用"
 ```

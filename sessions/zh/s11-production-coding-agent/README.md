@@ -14,7 +14,7 @@
 ## 先确认 CLI
 
 ```bash
-npx tsx projects/my-pi/src/cli.ts --help
+npm run my-pi -- --help
 npm test -- projects/my-pi/test/cli.test.ts
 npm test -- projects/my-pi/test/coding-agent.test.ts
 ```
@@ -26,7 +26,7 @@ npm test -- projects/my-pi/test/coding-agent.test.ts
 仓库中的 `examples/buggy-ts-project` 是一个故意有 bug 的小 TypeScript 项目。先直接观察失败：
 
 ```bash
-npm test -- examples/buggy-ts-project/test/slugify.test.ts
+npm run fixture:test
 ```
 
 失败值应为 `hello,-typescript!-2026`，期望值是 `hello-typescript-2026`。不要先改文件，把这个失败交给 Agent。
@@ -36,9 +36,9 @@ npm test -- examples/buggy-ts-project/test/slugify.test.ts
 默认 `explain` 模式只允许读取和只读 Git 查询，适合先让 Agent 阅读项目：
 
 ```bash
-export OPENAI_API_KEY='你的 API Key'
+export OPENAI_API_KEY='replace-with-your-key'
 export OPENAI_MODEL='gpt-4o-mini'
-npx tsx projects/my-pi/src/cli.ts \
+npm run my-pi -- \
   --workspace examples/buggy-ts-project \
   --mode explain \
   "阅读 slugify 实现和失败测试，解释失败原因，不要修改文件"
@@ -51,7 +51,7 @@ Agent 会先读取 `src/slugify.ts`、测试和项目状态，再输出解释。
 仍然保持 `explain`，要求输出可检查的最小计划：
 
 ```bash
-npx tsx projects/my-pi/src/cli.ts \
+npm run my-pi -- \
   --workspace examples/buggy-ts-project \
   --mode explain \
   --json \
@@ -61,7 +61,7 @@ npx tsx projects/my-pi/src/cli.ts \
 `--json` 每行输出一个 JSON 事件，适合保存日志或交给 `jq`：
 
 ```bash
-npx tsx projects/my-pi/src/cli.ts --workspace examples/buggy-ts-project --json "检查 slugify" | tee /tmp/my-pi-s11.jsonl
+npm run my-pi -- --workspace examples/buggy-ts-project --json "检查 slugify" | tee /tmp/my-pi-s11.jsonl
 ```
 
 ### 3. Approval：批准编辑
@@ -69,7 +69,7 @@ npx tsx projects/my-pi/src/cli.ts --workspace examples/buggy-ts-project --json "
 进入 `edit` 模式并使用默认的 `safe` 审批。读取会自动通过，写文件会在交互式终端中逐次询问：
 
 ```bash
-npx tsx projects/my-pi/src/cli.ts \
+npm run my-pi -- \
   --workspace examples/buggy-ts-project \
   --mode edit \
   --approval safe \
@@ -83,7 +83,7 @@ npx tsx projects/my-pi/src/cli.ts \
 需要允许 Agent 自动写入、但仍要求命令确认时，可以使用 `auto-edit`：
 
 ```bash
-npx tsx projects/my-pi/src/cli.ts \
+npm run my-pi -- \
   --workspace examples/buggy-ts-project \
   --mode implement \
   --approval auto-edit \
@@ -100,7 +100,7 @@ Agent 不会自动提交或改变 Git 历史。完成后始终人工复查：
 ```bash
 git -C examples/buggy-ts-project diff -- src/slugify.ts test/slugify.test.ts
 git -C examples/buggy-ts-project status --short
-npm test -- examples/buggy-ts-project/test/slugify.test.ts
+npm run fixture:test
 ```
 
 CLI 提供的 `git_status`、`git_diff` 和 `git_log` 只是只读工具。命令策略也拒绝 `git commit`、`git push`、`git reset`、`git clean` 等 Git 变更；需要提交时由人明确执行。
@@ -110,7 +110,7 @@ CLI 提供的 `git_status`、`git_diff` 和 `git_log` 只是只读工具。命�
 每个会话写入 `workspace/.my-pi/sessions/<session>.jsonl`。指定稳定的会话名后，可以在中断或失败后恢复模型消息和事件：
 
 ```bash
-npx tsx projects/my-pi/src/cli.ts \
+npm run my-pi -- \
   --workspace examples/buggy-ts-project \
   --session-root .my-pi/sessions \
   --mode implement \
@@ -165,13 +165,13 @@ npm test -- \
 npm run typecheck
 npm run lint
 npm run format:check
-npm test -- --exclude 'examples/buggy-ts-project/**' --no-file-parallelism
+npm test
 ```
 
 下面的命令只运行故意失败的 fixture，修复前预期退出非零：
 
 ```bash
-npm test -- examples/buggy-ts-project/test/slugify.test.ts
+npm run fixture:test
 ```
 
 完成本章的真实 API 修复流程后，再次运行同一命令应通过；没有 API Key 时使用上面的 fake-provider 集成测试验证，不要把故意失败的 fixture 当作仓库回归测试。

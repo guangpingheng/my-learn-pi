@@ -6,3 +6,8 @@ node_modules/
 dist/
 coverage/
 sessions-data/
+.my-pi/
+.local/
+output/
+tmp/
+*.log

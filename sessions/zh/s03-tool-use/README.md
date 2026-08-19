@@ -48,10 +48,11 @@ await registry.execute("weather", '{"city":"北京","debug":true}', context);
 ## 运行
 
 ```bash
-npm install
+npm ci
 npm test -- test/s03-tool-use.test.ts
 npm run typecheck
 npm run lint
+npm run format:check
 npm run s03 -- --help
 npm run s03 -- "北京天气怎么样？"
 ```

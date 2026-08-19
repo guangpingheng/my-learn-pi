@@ -35,12 +35,14 @@ ModelProvider.stream()
 
 ## 运行
 
-环境要求：Node.js 22+。
+环境要求：Node.js `>=22.19.0`。
 
 ```bash
-npm install
+npm ci
 npm test -- test/s01-agent-loop.test.ts
 npm run typecheck
+npm run lint
+npm run format:check
 npm run s01 -- --help
 ```
 

@@ -13,6 +13,7 @@
 ## 运行
 
 ```bash
+npm ci
 npm test -- test/s08-minimal-tui.test.ts
 npm run typecheck
 npm run lint

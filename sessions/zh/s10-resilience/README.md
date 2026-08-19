@@ -13,6 +13,7 @@
 ## 运行与测试
 
 ```bash
+npm ci
 npm test -- test/s10-resilience.test.ts
 npm run typecheck
 npm run lint

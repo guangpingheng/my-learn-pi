@@ -62,6 +62,7 @@ console.log(recovered.messages);
 ## 运行与实验
 
 ```bash
+npm ci
 npm test -- test/s04-sessions.test.ts
 npm run typecheck
 npm run lint

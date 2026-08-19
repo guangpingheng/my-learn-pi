@@ -34,6 +34,7 @@ interface Extension {
 ## 运行和测试
 
 ```bash
+npm ci
 npm test -- test/s07-extensions.test.ts
 npm run typecheck
 npm run lint

@@ -1,4 +1,36 @@
-# Pi TUI Source Map
+# Pi Source Map
+
+本文件是导航图，不是 Pi 源码的复制。章节使用原创实现，只把概念和官方
+包的源码入口放在一起比较。Pi 上游仓库为
+[`earendil-works/pi`](https://github.com/earendil-works/pi)；除 TUI 外的
+路径应随目标 release 复核，不要把默认分支的路径当成稳定 API。
+
+## Package Boundaries
+
+| 本仓库章节 | Pi package | 官方源码入口 | 学习重点 |
+| --- | --- | --- | --- |
+| S01、S03、S07、S10 | `pi-agent-core` | [`packages/agent`](https://github.com/earendil-works/pi/tree/main/packages/agent) | Agent loop、工具编排、生命周期和运行策略的概念边界 |
+| S02 | `pi-ai` | [`packages/ai`](https://github.com/earendil-works/pi/tree/main/packages/ai) | provider、消息、流式模型事件和协议适配 |
+| S04、S05 | `pi-agent-core` / `pi-ai` | [`packages/agent`](https://github.com/earendil-works/pi/tree/main/packages/agent)、[`packages/ai`](https://github.com/earendil-works/pi/tree/main/packages/ai) | 会话历史、上下文准备和模型输入边界 |
+| S06、S11 | `pi-coding-agent` | [`packages/coding-agent`](https://github.com/earendil-works/pi/tree/main/packages/coding-agent) | Coding Agent 的工具、工作区、审批和应用编排 |
+| S08 | 无官方依赖 | 本仓库原创 `MinimalTerminal` | 用最小实现理解事件到终端输出的转换 |
+| S09、S11 | `pi-tui` | [`packages/tui`](https://github.com/earendil-works/pi/tree/v0.84.2/packages/tui) | 组件树、终端生命周期、输入焦点和差分渲染 |
+
+这里的 package 名称是 Pi 生态的概念索引，不代表本仓库直接依赖所有
+package。仓库只固定安装 `@earendil-works/pi-tui@0.84.2`，其余章节通过
+本地协议和 fake provider 保持无 Key、可测试和可独立阅读。
+
+## Chapter Questions
+
+| Chapter | Read alongside Pi source to ask |
+| --- | --- |
+| S01 | loop 如何区分一次模型输出和下一轮输入？ |
+| S02 | transport/protocol 层如何把流式响应规范化？ |
+| S03、S06 | tool declaration、validation、side effect 和 approval 分别归谁？ |
+| S04、S05 | 历史如何恢复，context 如何在请求前满足预算？ |
+| S07、S10 | extension、error、retry 和 cancellation 如何不污染核心 loop？ |
+| S08、S09 | UI 如何消费稳定事件，而不是接管 Agent 状态机？ |
+| S11 | application composition 如何把这些边界组合成可操作的本地工具？ |
 
 本仓库 S09 使用 `@earendil-works/pi-tui@0.84.2`。包的 `package.json` 声明：
 

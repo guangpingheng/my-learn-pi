@@ -66,6 +66,7 @@ callback 收到本次移除的原始消息，返回的字符串会作为新的 `
 ## 运行
 
 ```bash
+npm ci
 npm test -- test/s05-context-management.test.ts
 npm run typecheck
 npm run lint

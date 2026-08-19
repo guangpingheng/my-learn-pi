@@ -22,8 +22,11 @@
 ## 运行
 
 ```bash
+npm ci
 npm test -- test/s06-coding-tools.test.ts
 npm run typecheck
+npm run lint
+npm run format:check
 npm run s06 -- --help
 npm run s06
 ```
