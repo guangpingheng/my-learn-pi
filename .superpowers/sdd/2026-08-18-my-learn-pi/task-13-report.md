@@ -125,3 +125,114 @@ S11 Production-Oriented Coding Agent
 - Workspace checks are still application-level protections; they are not a container or OS sandbox, and TOCTOU races after the final check cannot be fully removed in this architecture.
 - Allowlisted `npm` checks execute the workspace package's own scripts; the command policy constrains the argv and does not sandbox script contents.
 - No live-provider or interactive terminal smoke test was run by design.
+
+## Final Verification
+
+Focused tests:
+
+`npm test -- projects/my-pi/test/security.test.ts projects/my-pi/test/approval.test.ts projects/my-pi/test/tui-adapter.test.ts`
+
+```text
+> my-learn-pi@0.1.0 test
+> vitest run projects/my-pi/test/security.test.ts projects/my-pi/test/approval.test.ts projects/my-pi/test/tui-adapter.test.ts
+
+
+ RUN  v3.2.7 /Users/likunming/workspaces/ai/others/learn-pi/.worktrees/my-learn-pi-implementation
+
+ ✓ projects/my-pi/test/tui-adapter.test.ts (3 tests) 6ms
+ ✓ projects/my-pi/test/approval.test.ts (4 tests) 9ms
+ ✓ projects/my-pi/test/security.test.ts (15 tests) 289ms
+
+ Test Files  3 passed (3)
+      Tests  22 passed (22)
+   Start at  08:04:10
+   Duration  1.10s (transform 343ms, setup 0ms, collect 498ms, tests 304ms, environment 1ms, prepare 460ms)
+```
+
+Full tests:
+
+`npm test`
+
+```text
+> my-learn-pi@0.1.0 test
+> vitest run
+
+
+ RUN  v3.2.7 /Users/likunming/workspaces/ai/others/learn-pi/.worktrees/my-learn-pi-implementation
+
+ ✓ test/s03-tool-use.test.ts (15 tests) 14ms
+ ✓ projects/my-pi/test/application-events.test.ts (1 test) 276ms
+ ✓ test/s09-pi-tui-events.test.ts (4 tests) 813ms
+   ✓ S09 Pi TUI adapter > flushes final output before closing a piped S09 process  807ms
+ ✓ projects/my-pi/test/approval.test.ts (4 tests) 19ms
+ ✓ projects/my-pi/test/security.test.ts (15 tests) 657ms
+ ✓ test/s04-sessions.test.ts (15 tests) 959ms
+   ✓ S04 JSONL session store > serializes appends from independent stores targeting the same session  359ms
+ ✓ test/s02-openai-compatible.test.ts (8 tests) 45ms
+ ✓ test/s07-extensions.test.ts (7 tests) 14ms
+ ✓ test/s10-resilience.test.ts (20 tests) 62ms
+ ✓ test/s05-context-management.test.ts (7 tests) 5ms
+ ✓ test/s08-minimal-tui.test.ts (5 tests) 6ms
+ ✓ projects/my-pi/test/coding-agent.test.ts (9 tests) 1424ms
+   ✓ my-pi coding agent > closes the inspect-edit-test-repair loop and persists every published event  534ms
+ ✓ test/s01-agent-loop.test.ts (8 tests) 9ms
+ ✓ test/foundation.test.ts (5 tests) 7ms
+ ✓ projects/my-pi/test/tui-adapter.test.ts (3 tests) 6ms
+ ✓ test/s06-coding-tools.test.ts (13 tests) 3066ms
+   ✓ S06 file tools > reports traversal truncation when an uninspected file may contain a match  2484ms
+
+ Test Files  16 passed (16)
+      Tests  139 passed (139)
+   Start at  08:03:59
+   Duration  4.04s (transform 1.96s, setup 0ms, collect 4.36s, tests 7.38s, environment 3ms, prepare 2.26s)
+```
+
+Typecheck:
+
+`npm run typecheck`
+
+```text
+> my-learn-pi@0.1.0 typecheck
+> tsc --noEmit
+```
+
+Lint:
+
+`npm run lint`
+
+```text
+> my-learn-pi@0.1.0 lint
+> eslint .
+```
+
+Format:
+
+`npm run format:check`
+
+```text
+> my-learn-pi@0.1.0 format:check
+> prettier --check "**/*.{json,mjs,ts,tsx}"
+
+Checking formatting...
+All matched files use Prettier code style!
+```
+
+S11 smoke:
+
+`npm run s11 -- --help`
+
+```text
+> my-learn-pi@0.1.0 s11
+> tsx sessions/zh/s11-production-coding-agent/main.ts --help
+
+S11 Production-Oriented Coding Agent
+
+用法:
+  npm run s11 -- --help
+
+本章展示 projects/my-pi 的生产导向核心：配置解析、会话事件持久化、
+计划上下文、有限任务循环、工具注册边界、测试反馈修复和结构化总结。
+最终工具、审批和 TUI 组合在 Task 13 注入，不在本章隐藏实现。
+```
+
+The first parallel full-suite attempt hit the pre-existing S06 traversal test's 5-second timeout under concurrent verification load; its focused rerun passed, and the subsequent isolated full-suite run passed.

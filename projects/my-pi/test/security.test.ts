@@ -275,6 +275,26 @@ describe("final-agent workspace and tool boundaries", () => {
     ]);
   });
 
+  it("reports binary byte changes as a snapshot diff", async () => {
+    const root = await workspace();
+    const store = new SnapshotStore({ root, guard: new WorkspaceGuard(root) });
+    await writeFile(join(root, "binary.bin"), Buffer.from([0xff]));
+
+    const snapshot = await store.capture(["binary.bin"]);
+    await writeFile(join(root, "binary.bin"), Buffer.from([0xfe]));
+
+    await expect(store.diff(snapshot)).resolves.toMatchObject({
+      files: [
+        {
+          path: "binary.bin",
+          status: "modified",
+          before: { size: 1 },
+          after: { size: 1 },
+        },
+      ],
+    });
+  });
+
   it("reports an explicit absent snapshot path as deleted", async () => {
     const root = await workspace();
     const store = new SnapshotStore({ root, guard: new WorkspaceGuard(root) });

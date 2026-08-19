@@ -227,3 +227,12 @@ export async function readFileNoFollow(path: string): Promise<string> {
     await handle.close();
   }
 }
+
+export async function readFileBytesNoFollow(path: string): Promise<Buffer> {
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    return await handle.readFile();
+  } finally {
+    await handle.close();
+  }
+}

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 
 import { IgnoreRules, listWorkspaceFiles } from "./ignore-rules.js";
-import { readFileNoFollow, WorkspaceGuard } from "./workspace-guard.js";
+import { readFileBytesNoFollow, WorkspaceGuard } from "./workspace-guard.js";
 
 export type SnapshotId = string;
 
@@ -73,11 +73,11 @@ export class SnapshotStore {
       const details = await stat(stablePath);
       bytes += details.size;
       this.assertByteLimit(bytes);
-      const content = await readFileNoFollow(stablePath);
+      const content = await readFileBytesNoFollow(stablePath);
       state.files.set(file.path, {
         path: file.path,
         sha256: createHash("sha256").update(content).digest("hex"),
-        size: Buffer.byteLength(content),
+        size: content.length,
       });
     }
     const id = `snapshot-${randomUUID()}`;
@@ -98,11 +98,11 @@ export class SnapshotStore {
       const details = await stat(stablePath);
       bytes += details.size;
       this.assertByteLimit(bytes);
-      const content = await readFileNoFollow(stablePath);
+      const content = await readFileBytesNoFollow(stablePath);
       after.set(file.path, {
         path: file.path,
         sha256: createHash("sha256").update(content).digest("hex"),
-        size: Buffer.byteLength(content),
+        size: content.length,
       });
     }
     const files: SnapshotDiffFile[] = [];
