@@ -133,3 +133,10 @@ The published commit is `ef415e209cd7503665c637cdfcb829aa9c72ae45` (`docs: recor
 Repository URL: https://github.com/guangpingheng/my-learn-pi
 
 The repository is public, `main` is the default branch, and the published `main` ref matches the final implementation commit.
+
+## Final Review Fix Wave
+
+The final review fix wave is committed locally as `33e9ac8` (`fix: close final review findings`).
+This is the implementation commit that must be published after the final fix review.
+The worktree has not pushed this new commit; the previously published remote commit remains
+`ef415e209cd7503665c637cdfcb829aa9c72ae45` until the release push is performed.
