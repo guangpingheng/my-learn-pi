@@ -159,13 +159,21 @@ npm test -- \
   projects/my-pi/test/coding-agent.test.ts
 ```
 
-完整检查：
+仓库测试和故意失败 fixture 要分开运行。仓库测试明确排除尚未修复的示例，并串行运行以避免资源受限环境中的超时噪声：
 
 ```bash
 npm run typecheck
 npm run lint
 npm run format:check
-npm test
+npm test -- --exclude 'examples/buggy-ts-project/**' --no-file-parallelism
 ```
+
+下面的命令只运行故意失败的 fixture，修复前预期退出非零：
+
+```bash
+npm test -- examples/buggy-ts-project/test/slugify.test.ts
+```
+
+完成本章的真实 API 修复流程后，再次运行同一命令应通过；没有 API Key 时使用上面的 fake-provider 集成测试验证，不要把故意失败的 fixture 当作仓库回归测试。
 
 生产使用时仍应在应用层提供工作区守卫、审批、命令限制和独立进程沙箱；JSONL 会话、预算和 `full-auto` 都不是容器级安全边界。
