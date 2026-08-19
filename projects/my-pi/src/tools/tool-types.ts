@@ -55,14 +55,22 @@ export async function authorize(
   context: FinalToolContext,
   operation: string,
 ): Promise<void> {
+  assertNotAborted(context.signal);
   if (!context.approval) {
     throw new Error(`Approval required for ${operation}`);
   }
   await context.emitUiEvent?.({ type: "approval-request", operation });
   const approved = await context.approval.approve(operation, context);
+  assertNotAborted(context.signal);
   await context.emitUiEvent?.({ type: "approval-result", operation, approved });
   if (!approved) {
     throw new Error(`Approval denied for ${operation}`);
+  }
+}
+
+export function assertNotAborted(signal: AbortSignal): void {
+  if (signal.aborted) {
+    throw signal.reason ?? new Error("Operation aborted");
   }
 }
 

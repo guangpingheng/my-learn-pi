@@ -69,6 +69,7 @@ describe("my-pi application event path", () => {
         "approval-request",
         "approval-result",
         "tool-progress",
+        "audit",
         "diff-summary",
         "final-result",
       ]);

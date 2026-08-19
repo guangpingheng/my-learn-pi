@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 
 import {
   audit,
+  assertNotAborted,
   authorize,
   objectInput,
   requiredString,
@@ -30,12 +31,15 @@ export interface WriteFileInput {
 export async function writeFileAtomic(
   resolved: string,
   content: string,
+  signal?: AbortSignal,
 ): Promise<void> {
   // The caller revalidates immediately before this compound operation. Atomic
   // rename prevents partial files, but only an OS sandbox can close every
   // concurrent parent-directory rename race around mkdir/stat/rename.
+  assertNotAborted(signal ?? new AbortController().signal);
   const parent = dirname(resolved);
   await mkdir(parent, { recursive: true });
+  assertNotAborted(signal ?? new AbortController().signal);
   let mode: number | undefined;
   try {
     mode = (await stat(resolved)).mode;
@@ -46,6 +50,7 @@ export async function writeFileAtomic(
   try {
     await writeTempFile(temporary, content, { encoding: "utf8", flag: "wx" });
     if (mode !== undefined) await chmod(temporary, mode);
+    assertNotAborted(signal ?? new AbortController().signal);
     await rename(temporary, resolved);
   } finally {
     await unlink(temporary).catch(() => undefined);
@@ -88,7 +93,7 @@ export async function writeFileTool(
   }
   await authorize(context, `write:${path}`);
   resolved = await guard.revalidate(path);
-  await writeFileAtomic(resolved, content);
+  await writeFileAtomic(resolved, content, context.signal);
   return {
     path,
     content: `Wrote ${path}`,

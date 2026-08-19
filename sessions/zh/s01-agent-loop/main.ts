@@ -175,5 +175,16 @@ const isMainModule =
   pathToFileURL(process.argv[1]).href === import.meta.url;
 
 if (isMainModule) {
-  printUsage();
+  if (process.argv.includes("--help")) {
+    printUsage();
+  } else {
+    const provider: ModelProvider = {
+      async *stream(): AsyncIterable<StreamEvent> {
+        yield { type: "text-delta", text: "S01 deterministic example" };
+        yield { type: "done", reason: "stop" };
+      },
+    };
+    const result = await runAgentLoop(provider, [{ role: "user", content: "demo" }]);
+    console.log(`${result.stopReason}: ${result.messages.at(-1)?.content ?? ""}`);
+  }
 }

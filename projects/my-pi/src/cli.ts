@@ -15,6 +15,7 @@ const valueFlags = new Set([
   "--api-key",
   "--approval",
   "--base-url",
+  "--context-budget",
   "--max-tool-calls",
   "--max-turns",
   "--model",
@@ -47,6 +48,7 @@ export interface CliArguments {
 
 export interface CliParseContext {
   cwd?: string;
+  interactive?: boolean;
 }
 
 export interface SignalHandlers {
@@ -144,7 +146,7 @@ export function parseCliArgs(
   }
 
   const task = taskParts.join(" ").trim() || undefined;
-  if (!help && !task && !resume) {
+  if (!help && !task && !resume && !context.interactive) {
     throw new CliArgumentError("task is required unless --resume is provided");
   }
   return {
@@ -193,9 +195,10 @@ export async function runCli(
 ): Promise<number> {
   const output = dependencies.stdout ?? stdout;
   const errors = dependencies.stderr ?? stderr;
+  const interactive = dependencies.interactive ?? Boolean(stdin.isTTY);
   let parsed: CliArguments | undefined;
   try {
-    parsed = parseCliArgs(argv, { cwd: dependencies.cwd });
+    parsed = parseCliArgs(argv, { cwd: dependencies.cwd, interactive });
     if (parsed.help) {
       writeLine(
         output,
@@ -213,9 +216,6 @@ export async function runCli(
   let config: AppConfig;
   try {
     config = resolveConfig(parsed.configArgv, dependencies.env, {
-      workspaceRoot: parsed.workspaceRoot,
-      runMode: parsed.mode,
-      approvalMode: parsed.approval,
       outputMode: parsed.json ? "json" : undefined,
     });
   } catch (error) {
@@ -250,7 +250,6 @@ export async function runCli(
   let tui: PiTuiHandle | undefined;
   let reason = "completed";
   let toolFailure = false;
-  const interactive = dependencies.interactive ?? Boolean(stdin.isTTY);
   try {
     signalHandlers.on("SIGINT", onAbort);
     if (!parsed.json && interactive) {
@@ -265,16 +264,25 @@ export async function runCli(
       approvalPrompter: tui ?? new TerminalPrompter({ interactive }),
       uiEventSinkFactory: tui ? () => async (event) => tui?.consume(event) : undefined,
     });
-    for await (const event of application.run(parsed.task ?? "", {
-      sessionId: parsed.resume,
-      resume: parsed.resume !== undefined,
-      signal: controller.signal,
-    })) {
-      if (event.type === "done") reason = event.reason;
-      if (event.type === "tool-result" && event.isError) toolFailure = true;
-      if (tui) tui.consume(event);
-      else if (parsed.json) writeJson(output, event);
-      else writeTextEvent(output, event);
+    const repl = !parsed.task && interactive && !parsed.json;
+    const sessionId = parsed.resume ?? (repl ? `repl-${Date.now()}` : undefined);
+    let firstRound = true;
+    while (true) {
+      const task = repl ? await tui!.prompt() : parsed.task;
+      if (task === null || (repl && (!task || !task.trim()))) break;
+      for await (const event of application.run(task ?? "", {
+        sessionId,
+        resume: parsed.resume !== undefined || (!firstRound && repl),
+        signal: controller.signal,
+      })) {
+        if (event.type === "done") reason = event.reason;
+        if (event.type === "tool-result" && event.isError) toolFailure = true;
+        if (tui) tui.consume(event);
+        else if (parsed.json) writeJson(output, event);
+        else writeTextEvent(output, event);
+      }
+      firstRound = false;
+      if (!repl) break;
     }
     return controller.signal.aborted
       ? 130

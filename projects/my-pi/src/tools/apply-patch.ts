@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   audit,
+  assertNotAborted,
   authorize,
   objectInput,
   requiredString,
@@ -24,15 +25,23 @@ export interface ApplyPatchInput {
   expectedSha256?: string;
 }
 
+const MAX_OPERATIONS = 100;
+const MAX_REPLACEMENT_BYTES = 256 * 1024;
+const MAX_PATCH_BYTES = 1024 * 1024;
+
 export async function applyPatch(
   rawInput: unknown,
   context: FinalToolContext,
 ): Promise<FinalToolResult> {
   const input = objectInput(rawInput, "apply-patch");
+  assertNotAborted(context.signal);
   const path = requiredString(input, "path");
   const operations = input.operations;
   if (!Array.isArray(operations) || operations.length === 0) {
     throw new TypeError("operations must be a non-empty array");
+  }
+  if (operations.length > MAX_OPERATIONS) {
+    throw new RangeError(`Patch operation limit is ${MAX_OPERATIONS}`);
   }
   const guard = workspaceGuard(context);
   await guard.assertWritable(path);
@@ -62,6 +71,10 @@ export async function applyPatch(
         "Each patch operation must specify valid line bounds and replacement",
       );
     }
+    const replacementBytes = Buffer.byteLength(operation.replacement, "utf8");
+    if (replacementBytes > MAX_REPLACEMENT_BYTES) {
+      throw new RangeError(`Patch replacement limit is ${MAX_REPLACEMENT_BYTES} bytes`);
+    }
     return {
       startLine: operation.startLine,
       endLine: operation.endLine ?? operation.startLine,
@@ -79,8 +92,17 @@ export async function applyPatch(
       ...operation.replacement.split("\n"),
     );
   }
+  const patchBytes = Buffer.byteLength(lines.join("\n"), "utf8");
+  const replacementBytes = normalized.reduce(
+    (total, operation) => total + Buffer.byteLength(operation.replacement, "utf8"),
+    0,
+  );
+  if (replacementBytes > MAX_PATCH_BYTES || patchBytes > MAX_PATCH_BYTES) {
+    throw new RangeError(`Patch aggregate byte limit is ${MAX_PATCH_BYTES}`);
+  }
   await authorize(context, `patch:${path}`);
-  await writeFileAtomic(await guard.revalidate(path), lines.join("\n"));
+  assertNotAborted(context.signal);
+  await writeFileAtomic(await guard.revalidate(path), lines.join("\n"), context.signal);
   return {
     path,
     content: `Patched ${path}`,

@@ -65,6 +65,11 @@ export async function runDocsSmoke(root: string): Promise<DocsSmokeResult> {
     await readFile(join(root, "package.json"), "utf8"),
   ) as { scripts?: Record<string, string> };
   const scripts = new Set(Object.keys(packageJson.scripts ?? {}));
+  const chapterExamples: Record<string, string> = {
+    s01: "S01 deterministic example",
+    s04: "S04 deterministic example",
+    s11: "S11 deterministic example",
+  };
   const files = await trackedFiles(root);
   const readmes = files.filter((path) =>
     parse(path).base.toLowerCase().startsWith("readme"),
@@ -107,6 +112,23 @@ export async function runDocsSmoke(root: string): Promise<DocsSmokeResult> {
 
   for (const path of files) {
     assertNoSecret(await readFile(join(root, path), "utf8"), path, failures);
+  }
+
+  for (const [script, marker] of Object.entries(chapterExamples)) {
+    try {
+      const result = await execFileAsync("npm", ["run", script], {
+        cwd: root,
+        env: { ...process.env, OPENAI_API_KEY: "", OPENAI_MODEL: "" },
+        maxBuffer: 256 * 1024,
+      });
+      if (!result.stdout.includes(marker)) {
+        failures.push(`${script} did not print its deterministic example marker`);
+      }
+    } catch (error) {
+      failures.push(
+        `${script} default example failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   const requiredIgnoredPaths: Array<[string, string]> = [

@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 
 import {
   audit,
+  assertNotAborted,
   authorize,
   boundedInteger,
   objectInput,
@@ -111,12 +112,15 @@ export async function runCommand(
     throw context.signal.reason ?? new Error("Command operation aborted");
   }
   await authorize(context, `command:${argv.join(" ")}`);
+  assertNotAborted(context.signal);
   const guard = workspaceGuard(context);
   await guard.assertCommandCwd(cwd);
   const resolvedCwd = await guard.revalidate(cwd);
+  assertNotAborted(context.signal);
   const started = Date.now();
 
   return await new Promise<FinalToolResult>((resolve, reject) => {
+    assertNotAborted(context.signal);
     const child = spawn(argv[0]!, argv.slice(1), {
       cwd: resolvedCwd,
       shell: false,

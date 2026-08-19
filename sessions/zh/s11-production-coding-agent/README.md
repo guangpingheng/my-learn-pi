@@ -5,6 +5,7 @@
 ## 本章目标
 
 - 用命令行、环境变量和默认值解析工作区、模式、审批、模型和会话配置。
+- 从工作区根目录 `my-pi.config.json` 读取项目配置，优先级为 CLI > env > project > defaults。
 - 由 `Planner` 建立任务、项目元数据、Git 状态和允许工具的初始上下文。
 - 由 `TaskLoop` 在预算范围内请求模型，并通过应用拥有的 `ToolRegistry` 分发工具调用。
 - 在发布每个 `StreamEvent` 前先写入 JSONL 会话文件。

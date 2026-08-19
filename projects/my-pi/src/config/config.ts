@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { readFileSync } from "node:fs";
 
 export type ApprovalMode = "safe" | "auto-edit" | "full-auto";
 export type RunMode = "explain" | "edit" | "implement";
@@ -15,6 +16,7 @@ export interface ProjectConfig {
   maxToolCalls?: number;
   repairBudget?: number;
   requestTimeoutMs?: number;
+  contextBudgetTokens?: number;
   sessionRoot?: string;
   outputMode?: OutputMode;
 }
@@ -30,8 +32,27 @@ export interface AppConfig {
   maxToolCalls: number;
   repairBudget: number;
   requestTimeoutMs: number;
+  contextBudgetTokens: number;
   sessionRoot: string;
   outputMode: OutputMode;
+}
+
+export function loadProjectConfig(workspaceRoot: string): ProjectConfig {
+  try {
+    const value: unknown = JSON.parse(
+      readFileSync(resolve(workspaceRoot, "my-pi.config.json"), "utf8"),
+    );
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      throw new Error("my-pi.config.json must contain a JSON object");
+    }
+    return value as ProjectConfig;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    if (error instanceof SyntaxError) {
+      throw new Error("my-pi.config.json is not valid JSON", { cause: error });
+    }
+    throw error;
+  }
 }
 
 const defaults: Required<Omit<AppConfig, "apiKey" | "sessionRoot">> = {
@@ -44,6 +65,7 @@ const defaults: Required<Omit<AppConfig, "apiKey" | "sessionRoot">> = {
   maxToolCalls: 32,
   repairBudget: 2,
   requestTimeoutMs: 120_000,
+  contextBudgetTokens: 12_000,
   outputMode: "text",
 };
 
@@ -116,11 +138,23 @@ export function resolveConfig(
   env: NodeJS.ProcessEnv = process.env,
   projectConfig: ProjectConfig = {},
 ): AppConfig {
-  const workspaceRoot = resolve(
+  const candidateWorkspace = resolve(
     first(
       cliValue(argv, "--workspace"),
       env.MY_PI_WORKSPACE,
       projectConfig.workspaceRoot,
+      defaults.workspaceRoot,
+    )!,
+  );
+  const effectiveProject = {
+    ...loadProjectConfig(candidateWorkspace),
+    ...projectConfig,
+  };
+  const workspaceRoot = resolve(
+    first(
+      cliValue(argv, "--workspace"),
+      env.MY_PI_WORKSPACE,
+      effectiveProject.workspaceRoot,
       defaults.workspaceRoot,
     )!,
   );
@@ -129,7 +163,7 @@ export function resolveConfig(
     first(
       cliValue(argv, "--session-root"),
       env.MY_PI_SESSION_ROOT,
-      projectConfig.sessionRoot,
+      effectiveProject.sessionRoot,
       ".my-pi/sessions",
     )!,
   );
@@ -138,47 +172,54 @@ export function resolveConfig(
       first(cliValue(argv, "--max-turns"), env.MY_PI_MAX_TURNS),
       "maxTurns",
     ) ??
-    numberValue(projectConfig.maxTurns, "maxTurns") ??
+    numberValue(effectiveProject.maxTurns, "maxTurns") ??
     defaults.maxTurns;
   const maxToolCalls =
     numberValue(
       first(cliValue(argv, "--max-tool-calls"), env.MY_PI_MAX_TOOL_CALLS),
       "maxToolCalls",
     ) ??
-    numberValue(projectConfig.maxToolCalls, "maxToolCalls") ??
+    numberValue(effectiveProject.maxToolCalls, "maxToolCalls") ??
     defaults.maxToolCalls;
   const repairBudget =
     nonNegativeNumberValue(
       first(cliValue(argv, "--repair-budget"), env.MY_PI_REPAIR_BUDGET),
       "repairBudget",
     ) ??
-    nonNegativeNumberValue(projectConfig.repairBudget, "repairBudget") ??
+    nonNegativeNumberValue(effectiveProject.repairBudget, "repairBudget") ??
     defaults.repairBudget;
   const requestTimeoutMs =
     numberValue(
       first(cliValue(argv, "--request-timeout-ms"), env.MY_PI_REQUEST_TIMEOUT_MS),
       "requestTimeoutMs",
     ) ??
-    numberValue(projectConfig.requestTimeoutMs, "requestTimeoutMs") ??
+    numberValue(effectiveProject.requestTimeoutMs, "requestTimeoutMs") ??
     defaults.requestTimeoutMs;
+  const contextBudgetTokens =
+    numberValue(
+      first(cliValue(argv, "--context-budget"), env.MY_PI_CONTEXT_BUDGET),
+      "contextBudgetTokens",
+    ) ??
+    numberValue(effectiveProject.contextBudgetTokens, "contextBudgetTokens") ??
+    defaults.contextBudgetTokens;
 
   return {
     workspaceRoot,
     apiKey: first(
       cliValue(argv, "--api-key"),
       env.OPENAI_API_KEY,
-      projectConfig.apiKey,
+      effectiveProject.apiKey,
     ),
     baseUrl: first(
       cliValue(argv, "--base-url"),
       env.OPENAI_BASE_URL,
-      projectConfig.baseUrl,
+      effectiveProject.baseUrl,
       defaults.baseUrl,
     )!,
     model: first(
       cliValue(argv, "--model"),
       env.OPENAI_MODEL,
-      projectConfig.model,
+      effectiveProject.model,
       defaults.model,
     )!,
     approvalMode:
@@ -188,7 +229,7 @@ export function resolveConfig(
         "approvalMode",
       ) ??
       enumValue(
-        projectConfig.approvalMode,
+        effectiveProject.approvalMode,
         ["safe", "auto-edit", "full-auto"],
         "approvalMode",
       ) ??
@@ -199,12 +240,17 @@ export function resolveConfig(
         ["explain", "edit", "implement"],
         "runMode",
       ) ??
-      enumValue(projectConfig.runMode, ["explain", "edit", "implement"], "runMode") ??
+      enumValue(
+        effectiveProject.runMode,
+        ["explain", "edit", "implement"],
+        "runMode",
+      ) ??
       defaults.runMode,
     maxTurns,
     maxToolCalls,
     repairBudget,
     requestTimeoutMs,
+    contextBudgetTokens,
     sessionRoot,
     outputMode:
       enumValue(
@@ -212,7 +258,7 @@ export function resolveConfig(
         ["text", "json"],
         "outputMode",
       ) ??
-      enumValue(projectConfig.outputMode, ["text", "json"], "outputMode") ??
+      enumValue(effectiveProject.outputMode, ["text", "json"], "outputMode") ??
       defaults.outputMode,
   };
 }

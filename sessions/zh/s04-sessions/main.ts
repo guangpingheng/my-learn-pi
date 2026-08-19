@@ -1,4 +1,7 @@
 import { pathToFileURL } from "node:url";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import type { ModelProvider } from "../../../src/llm/provider.js";
 import type {
@@ -168,6 +171,24 @@ const isMainModule =
   process.argv[1] !== undefined &&
   pathToFileURL(process.argv[1]).href === import.meta.url;
 
-if (isMainModule && process.argv.includes("--help")) {
-  printUsage();
+if (isMainModule) {
+  if (process.argv.includes("--help")) {
+    printUsage();
+  } else {
+    const root = await mkdtemp(join(tmpdir(), "my-learn-pi-s04-demo-"));
+    try {
+      const { JsonlSessionStore } = await import("./jsonl-session-store.js");
+      const store = new JsonlSessionStore(root);
+      await store.append({
+        sessionId: "demo",
+        timestamp: now(),
+        type: "user-message",
+        message: { role: "user", content: "S04 deterministic example" },
+      });
+      const recovered = await store.recover("demo");
+      console.log(`S04 deterministic example: ${recovered.messages.length} message(s)`);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
 }

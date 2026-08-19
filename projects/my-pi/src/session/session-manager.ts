@@ -4,6 +4,7 @@ import { basename, resolve } from "node:path";
 
 import type { StreamEvent } from "../../../../src/protocol/events.js";
 import type { Message } from "../../../../src/protocol/messages.js";
+import type { ApplicationEvent } from "../tui/events.js";
 
 export interface PersistedEvent {
   timestamp: string;
@@ -14,12 +15,14 @@ export interface SessionState {
   id: string;
   events: StreamEvent[];
   messages: Message[];
+  auditEvents: ApplicationEvent[];
 }
 
 export interface SessionHandle {
   readonly id: string;
   append(event: StreamEvent): Promise<void>;
   appendMessage(message: Message): Promise<void>;
+  appendAudit(event: ApplicationEvent): Promise<void>;
   events(): Promise<StreamEvent[]>;
   recover(): Promise<SessionState>;
 }
@@ -31,7 +34,8 @@ export interface SessionManagerOptions {
 
 type SessionRecord =
   | { kind: "event"; timestamp: string; event: StreamEvent }
-  | { kind: "message"; timestamp: string; message: Message };
+  | { kind: "message"; timestamp: string; message: Message }
+  | { kind: "audit"; timestamp: string; event: ApplicationEvent };
 
 const pendingWrites = new Map<string, Promise<void>>();
 
@@ -88,6 +92,10 @@ class ManagedSession implements SessionHandle {
     return this.write({ kind: "message", timestamp: this.now(), message });
   }
 
+  public appendAudit(event: ApplicationEvent): Promise<void> {
+    return this.write({ kind: "audit", timestamp: this.now(), event });
+  }
+
   public async events(): Promise<StreamEvent[]> {
     const records = await this.readRecords();
     return records.flatMap((record) => (record.kind === "event" ? [record.event] : []));
@@ -102,6 +110,9 @@ class ManagedSession implements SessionHandle {
       ),
       messages: records.flatMap((record) =>
         record.kind === "message" ? [record.message] : [],
+      ),
+      auditEvents: records.flatMap((record) =>
+        record.kind === "audit" ? [record.event] : [],
       ),
     };
   }
@@ -169,6 +180,12 @@ class ManagedSession implements SessionHandle {
       ) {
         records.push(value as SessionRecord);
       } else if (
+        value.kind === "audit" &&
+        typeof value.timestamp === "string" &&
+        isApplicationEvent(value.event)
+      ) {
+        records.push(value as SessionRecord);
+      } else if (
         value.kind === "message" &&
         typeof value.timestamp === "string" &&
         isMessage(value.message)
@@ -188,4 +205,12 @@ class ManagedSession implements SessionHandle {
   private path(): string {
     return resolve(this.root, `${basename(this.id)}.jsonl`);
   }
+}
+
+function isApplicationEvent(value: unknown): value is ApplicationEvent {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { type?: unknown }).type === "string"
+  );
 }

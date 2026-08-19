@@ -10,6 +10,7 @@ import {
 } from "./approvals/approval-policy.js";
 import { TerminalPrompter } from "./approvals/terminal-prompter.js";
 import { createFinalToolRegistry } from "./tools/tool-registry.js";
+import { SnapshotStore } from "./workspace/snapshots.js";
 
 export interface CreateAppOptions {
   config: AppConfig;
@@ -22,6 +23,7 @@ export interface CreateAppOptions {
   extensionHostFactory?: () => ExtensionHost;
   eventSinkFactory?: () => EventSink;
   uiEventSinkFactory?: () => UiEventSink;
+  snapshotStore?: SnapshotStore;
 }
 
 export interface MyPiApp {
@@ -57,6 +59,9 @@ export function createApp(options: CreateAppOptions): MyPiApp {
     extensionHostFactory: options.extensionHostFactory,
     eventSinkFactory: options.eventSinkFactory,
     uiEventSinkFactory: options.uiEventSinkFactory,
+    snapshotStore:
+      options.snapshotStore ??
+      new SnapshotStore({ root: options.config.workspaceRoot }),
   });
   return {
     config: options.config,

@@ -27,12 +27,17 @@ function isSensitiveName(name: string): boolean {
     lower === ".gitmodules" ||
     lower === ".gitconfig" ||
     lower === ".git-credentials" ||
+    lower === ".npmrc" ||
     lower === ".env" ||
     lower.startsWith(".env.") ||
+    lower === "config.env" ||
     lower === ".aws" ||
     lower === ".ssh" ||
     lower === "credentials" ||
     lower.startsWith("credentials.") ||
+    lower.includes("credential") ||
+    lower.includes("service-account") ||
+    lower.includes("service_account") ||
     lower === "secrets" ||
     lower.startsWith("secrets.") ||
     lower === "id_rsa" ||
@@ -42,7 +47,9 @@ function isSensitiveName(name: string): boolean {
     lower.endsWith(".pem") ||
     lower.endsWith(".key") ||
     lower.endsWith(".p12") ||
-    lower.endsWith(".pfx")
+    lower.endsWith(".pfx") ||
+    lower.endsWith(".crt") ||
+    ["openai.json", "anthropic.json", "gemini.json", "claude.json"].includes(lower)
   );
 }
 

@@ -10,6 +10,7 @@ export const DEFAULT_IGNORED_NAMES = [
   ".next",
   ".turbo",
   ".cache",
+  ".my-pi",
 ] as const;
 
 export class IgnoreRules {
@@ -25,14 +26,23 @@ export class IgnoreRules {
         this.ignoredNames.includes(part) ||
         lower === ".env" ||
         lower.startsWith(".env.") ||
+        lower === "config.env" ||
+        lower === ".npmrc" ||
+        ["openai.json", "anthropic.json", "gemini.json", "claude.json"].includes(
+          lower,
+        ) ||
         lower === "credentials" ||
         lower.startsWith("credentials.") ||
+        lower.includes("credential") ||
+        lower.includes("service-account") ||
+        lower.includes("service_account") ||
         lower === "secrets" ||
         lower.startsWith("secrets.") ||
         lower.endsWith(".pem") ||
         lower.endsWith(".key") ||
         lower.endsWith(".p12") ||
-        lower.endsWith(".pfx")
+        lower.endsWith(".pfx") ||
+        lower.endsWith(".crt")
       );
     });
   }

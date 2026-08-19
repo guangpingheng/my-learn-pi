@@ -12,6 +12,8 @@ import type { SessionHandle, SessionManager } from "../session/session-manager.j
 import { ResiliencePolicy } from "../resilience/policy.js";
 import type { AppConfig } from "../config/config.js";
 import type { ApplicationEvent } from "../tui/events.js";
+import { ContextManager } from "../../../../sessions/zh/s05-context-management/context-manager.js";
+import type { SnapshotStore } from "../workspace/snapshots.js";
 
 export interface RunOptions {
   sessionId?: string;
@@ -33,6 +35,7 @@ export interface CodingAgentOptions {
   extensionHostFactory?: () => ExtensionHost;
   eventSinkFactory?: () => EventSink;
   uiEventSinkFactory?: () => UiEventSink;
+  snapshotStore?: SnapshotStore;
 }
 
 class NoopExtensionHost implements ExtensionHost {
@@ -43,6 +46,7 @@ class NoopExtensionHost implements ExtensionHost {
 
 export class CodingAgent {
   private readonly loop = new TaskLoop();
+  private readonly contextManager = new ContextManager();
 
   public constructor(private readonly options: CodingAgentOptions) {}
 
@@ -55,6 +59,9 @@ export class CodingAgent {
       this.options.extensionHostFactory?.() ?? new NoopExtensionHost();
     const eventSink = this.options.eventSinkFactory?.();
     const uiEventSink = this.options.uiEventSinkFactory?.();
+    const snapshotId = this.options.snapshotStore
+      ? await this.options.snapshotStore.capture([], options.signal)
+      : undefined;
     await extensionHost.emit({ type: "session-start", sessionId: session.id });
     const recovered = options.resume ? await session.recover() : undefined;
     const messages = recovered?.messages.length
@@ -98,8 +105,14 @@ export class CodingAgent {
         },
         persistMessage: (message: Message) => session.appendMessage(message),
         emitUiEvent: async (event) => {
+          await session.appendAudit(event);
           await uiEventSink?.(event);
         },
+        contextManager: this.contextManager,
+        contextBudgetTokens: this.options.config.contextBudgetTokens,
+        extensionHost,
+        snapshotStore: this.options.snapshotStore,
+        snapshotId,
       })) {
         if (event.type === "done") {
           reason = event.reason;

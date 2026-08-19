@@ -91,6 +91,10 @@ OpenAI, DeepSeek, Qwen, Moonshot, and other compatible endpoints can be used
 by changing `OPENAI_BASE_URL` and `OPENAI_MODEL`; provider-specific branches
 are intentionally not part of the teaching code.
 
+The final agent also reads `my-pi.config.json` from the selected workspace.
+Configuration precedence is CLI flags, environment variables, project file, then
+defaults. Keep credentials in the environment rather than the project file.
+
 S09 and S11 pin `@earendil-works/pi-tui@0.84.2`. Its official TUI lifecycle
 uses `ProcessTerminal`, `TuiMainScreen`, `Container`, `Text`, and `Input`; all
 package-specific imports stay in a chapter-local adapter. See

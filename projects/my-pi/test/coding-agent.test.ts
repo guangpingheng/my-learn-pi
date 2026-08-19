@@ -123,7 +123,17 @@ describe("my-pi coding agent", () => {
     }
 
     expect(receivedApproval).toBe(approval);
-    expect(lifecycle).toEqual(["session-start", "session-end", "close:completed"]);
+    expect(lifecycle).toEqual([
+      "session-start",
+      "before-model",
+      "after-model",
+      "before-tool",
+      "after-tool",
+      "before-model",
+      "after-model",
+      "session-end",
+      "close:completed",
+    ]);
     expect(sinkEvents.at(-1)).toEqual({ type: "done", reason: "completed" });
   });
 

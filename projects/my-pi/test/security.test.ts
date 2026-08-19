@@ -45,6 +45,17 @@ describe("final-agent workspace and tool boundaries", () => {
     await expect(readFileTool({ path: ".env" }, ctx)).rejects.toMatchObject({
       code: "sensitive-path",
     });
+    for (const path of ["config.env", ".npmrc", "server.crt", "openai.json"]) {
+      await writeFile(join(root, path), "credential", "utf8");
+      await expect(readFileTool({ path }, ctx)).rejects.toMatchObject({
+        code: "sensitive-path",
+      });
+      await expect(
+        searchFiles({ query: "credential", path }, ctx),
+      ).rejects.toMatchObject({
+        code: "sensitive-path",
+      });
+    }
 
     const written = await writeFileTool(
       { path: "generated.txt", content: "value\nvalue\n" },

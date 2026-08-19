@@ -87,6 +87,10 @@ OPENAI_MODEL=gpt-4o-mini
 忽略。OpenAI、DeepSeek、Qwen、Moonshot 等兼容服务只需替换
 `OPENAI_BASE_URL` 和 `OPENAI_MODEL`，教程不增加 provider-specific 分支。
 
+最终 Agent 会从工作区根目录的 `my-pi.config.json` 读取项目配置，优先级为
+命令行参数 > 环境变量 > 项目配置 > 默认值。凭据应放在环境变量中，不要写入
+项目配置文件。
+
 S09 和 S11 固定使用 `@earendil-works/pi-tui@0.84.2`。该 TUI 的关键生命
 周期包括 `ProcessTerminal`、`TuiMainScreen`、`Container`、`Text` 和
 `Input`；包特定 import 只存在于 adapter 中。详见

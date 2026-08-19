@@ -1,16 +1,26 @@
 import { Budget } from "./budget.js";
 import type { BudgetKind, BudgetLimits } from "./budget.js";
 import { OperationTimeoutError } from "./errors.js";
+import { retry, type Sleep } from "../../../../sessions/zh/s10-resilience/retry.js";
+import type { StreamEvent } from "../../../../src/protocol/events.js";
 
 export interface ResiliencePolicyOptions {
   budget?: Budget;
   limits?: BudgetLimits;
   timeoutMs?: number;
+  maxAttempts?: number;
+  retryBaseDelayMs?: number;
+  retryMaxDelayMs?: number;
+  sleep?: Sleep;
 }
 
 export class ResiliencePolicy {
   public readonly budget: Budget;
   public readonly timeoutMs: number | undefined;
+  private readonly maxAttempts: number;
+  private readonly retryBaseDelayMs: number;
+  private readonly retryMaxDelayMs: number;
+  private readonly sleep: Sleep | undefined;
 
   public constructor(options: ResiliencePolicyOptions = {}) {
     this.budget = options.budget ?? new Budget(options.limits ?? {});
@@ -21,6 +31,10 @@ export class ResiliencePolicy {
       throw new RangeError("timeoutMs must be a positive integer");
     }
     this.timeoutMs = options.timeoutMs;
+    this.maxAttempts = options.maxAttempts ?? 3;
+    this.retryBaseDelayMs = options.retryBaseDelayMs ?? 0;
+    this.retryMaxDelayMs = options.retryMaxDelayMs ?? 1_000;
+    this.sleep = options.sleep;
   }
 
   public consume(kind: BudgetKind, amount = 1): void {
@@ -40,6 +54,7 @@ export class ResiliencePolicy {
     }
     const deadline = this.createDeadline(callerSignal);
     const operationResult = Promise.resolve().then(() => operation(deadline.signal));
+    void operationResult.catch(() => undefined);
     try {
       return await Promise.race([
         operationResult,
@@ -54,31 +69,47 @@ export class ResiliencePolicy {
   public async *stream<T>(
     operation: (signal: AbortSignal) => AsyncIterable<T>,
     callerSignal?: AbortSignal,
+    onRetry?: (event: StreamEvent) => void,
   ): AsyncIterable<T> {
     if (callerSignal?.aborted) {
       throw abortReason(callerSignal);
     }
     const deadline = this.createDeadline(callerSignal);
-    let iterator: AsyncIterator<T> | undefined;
     try {
-      iterator = operation(deadline.signal)[Symbol.asyncIterator]();
-      while (true) {
-        const result = await Promise.race([
-          iterator.next(),
-          deadline.timeoutPromise,
-          deadline.callerAbortPromise,
-        ]);
-        if (result.done) {
-          return;
-        }
-        yield result.value;
-      }
+      const values = await retry(
+        async (signal) => {
+          const collected: T[] = [];
+          let iterator: AsyncIterator<T> | undefined;
+          try {
+            iterator = operation(signal)[Symbol.asyncIterator]();
+            while (true) {
+              const result = await Promise.race([
+                iterator.next(),
+                deadline.timeoutPromise,
+                deadline.callerAbortPromise,
+              ]);
+              if (result.done) return collected;
+              collected.push(result.value);
+            }
+          } finally {
+            const returnResult = iterator?.return?.();
+            if (returnResult) {
+              void Promise.resolve(returnResult).catch(() => undefined);
+            }
+          }
+        },
+        {
+          maxAttempts: this.maxAttempts,
+          baseDelayMs: this.retryBaseDelayMs,
+          maxDelayMs: this.retryMaxDelayMs,
+          ...(this.sleep ? { sleep: this.sleep } : {}),
+          onEvent: onRetry,
+        },
+        deadline.signal,
+      );
+      yield* values;
     } finally {
       deadline.cleanup();
-      const returnResult = iterator?.return?.();
-      if (returnResult) {
-        void returnResult.catch(() => undefined);
-      }
     }
   }
 

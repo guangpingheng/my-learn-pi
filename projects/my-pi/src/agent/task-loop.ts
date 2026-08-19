@@ -9,6 +9,8 @@ import type {
 import { BudgetExceededError } from "../resilience/errors.js";
 import type { ResiliencePolicy } from "../resilience/policy.js";
 import type { ApplicationEvent } from "../tui/events.js";
+import type { ContextManager } from "../../../../sessions/zh/s05-context-management/context-manager.js";
+import type { SnapshotStore } from "../workspace/snapshots.js";
 import {
   createResultSummary,
   formatResultSummary,
@@ -22,6 +24,8 @@ export interface ToolExecutionContext {
   sessionId: string;
   approval?: ApprovalPolicy;
   emitUiEvent?: (event: ApplicationEvent) => Promise<void>;
+  contextManager?: ContextManager;
+  contextBudgetTokens?: number;
 }
 
 export interface ApprovalPolicy {
@@ -30,7 +34,27 @@ export interface ApprovalPolicy {
 
 export type ExtensionEvent =
   | { type: "session-start"; sessionId: string }
-  | { type: "session-end"; sessionId: string; reason: string };
+  | { type: "session-end"; sessionId: string; reason: string }
+  | {
+      type: "before-model";
+      sessionId: string;
+      turn: number;
+      messageCount: number;
+    }
+  | {
+      type: "after-model";
+      sessionId: string;
+      turn: number;
+      outcome: "success" | "error" | "cancelled";
+    }
+  | { type: "before-tool"; sessionId: string; toolCallId: string; name: string }
+  | {
+      type: "after-tool";
+      sessionId: string;
+      toolCallId: string;
+      name: string;
+      outcome: "success" | "error" | "cancelled";
+    };
 
 export interface ExtensionHost {
   emit(event: ExtensionEvent): Promise<void>;
@@ -65,6 +89,11 @@ export interface TaskLoopContext {
   persistEvent?: (event: StreamEvent) => Promise<void>;
   persistMessage?: (message: Message) => Promise<void>;
   emitUiEvent?: (event: ApplicationEvent) => Promise<void>;
+  contextManager?: ContextManager;
+  contextBudgetTokens?: number;
+  extensionHost?: ExtensionHost;
+  snapshotStore?: SnapshotStore;
+  snapshotId?: string;
 }
 
 interface LoopState {
@@ -192,16 +221,60 @@ export class TaskLoop {
       let assistantContent = "";
       const toolCalls: ToolCall[] = [];
       let doneReason: string | undefined;
+      let requestMessages = workingMessages;
+      try {
+        if (context.contextManager && context.contextBudgetTokens !== undefined) {
+          const prepared = await context.contextManager.prepare(
+            workingMessages,
+            context.contextBudgetTokens,
+          );
+          requestMessages = prepared.messages;
+          if (prepared.compacted) {
+            const compactedEvent: StreamEvent = {
+              type: "status",
+              status: `context-compacted:${prepared.removedMessageIds.length}`,
+            };
+            await context.persistEvent?.(compactedEvent);
+            yield compactedEvent;
+          }
+        }
+      } catch (error) {
+        const event: StreamEvent = {
+          type: "error",
+          message: error instanceof Error ? error.message : String(error),
+          retryable: false,
+        };
+        await context.persistEvent?.(event);
+        yield event;
+        status = "failed";
+        terminalReason = "context-error";
+        break;
+      }
+      const retryEvents: StreamEvent[] = [];
+      await context.extensionHost?.emit({
+        type: "before-model",
+        sessionId: context.sessionId,
+        turn: state.turns,
+        messageCount: requestMessages.length,
+      });
+      let modelOutcome: "success" | "error" | "cancelled" = "success";
+      let modelFailed = false;
 
       try {
         for await (const event of context.policy.stream(
           (signal) =>
             context.provider.stream(
-              { messages: [...workingMessages], tools: context.registry.schemas() },
+              { messages: [...requestMessages], tools: context.registry.schemas() },
               signal,
             ),
           context.signal,
+          (event) => retryEvents.push(event),
         )) {
+          while (retryEvents.length > 0) {
+            const retryEvent = retryEvents.shift()!;
+            await context.persistEvent?.(retryEvent);
+            yield retryEvent;
+          }
           if (context.signal.aborted) {
             break;
           }
@@ -226,6 +299,12 @@ export class TaskLoop {
           }
         }
       } catch (error) {
+        modelOutcome = context.signal.aborted ? "cancelled" : "error";
+        while (retryEvents.length > 0) {
+          const retryEvent = retryEvents.shift()!;
+          await context.persistEvent?.(retryEvent);
+          yield retryEvent;
+        }
         const event: StreamEvent = {
           type: "error",
           message: error instanceof Error ? error.message : String(error),
@@ -235,8 +314,15 @@ export class TaskLoop {
         yield event;
         status = "failed";
         terminalReason = "provider-error";
-        break;
+        modelFailed = true;
       }
+      await context.extensionHost?.emit({
+        type: "after-model",
+        sessionId: context.sessionId,
+        turn: state.turns,
+        outcome: context.signal.aborted ? "cancelled" : modelOutcome,
+      });
+      if (modelFailed) break;
 
       const nextAssistant = assistantMessage(assistantContent, toolCalls);
       if (nextAssistant) {
@@ -287,6 +373,13 @@ export class TaskLoop {
           break;
         }
         state.toolCalls += 1;
+        await context.extensionHost?.emit({
+          type: "before-tool",
+          sessionId: context.sessionId,
+          toolCallId: toolCall.id,
+          name: toolCall.name,
+        });
+        let toolOutcome: "success" | "error" | "cancelled" = "success";
         await context.emitUiEvent?.({
           type: "tool-progress",
           message: `starting ${toolCall.name}`,
@@ -306,11 +399,38 @@ export class TaskLoop {
             context.signal,
           );
         } catch (error) {
+          if (context.signal.aborted) {
+            toolOutcome = "cancelled";
+            await context.extensionHost?.emit({
+              type: "after-tool",
+              sessionId: context.sessionId,
+              toolCallId: toolCall.id,
+              name: toolCall.name,
+              outcome: toolOutcome,
+            });
+            status = "failed";
+            terminalReason = "aborted";
+            break;
+          }
           result = {
             content: error instanceof Error ? error.message : String(error),
             isError: true,
             metadata: { kind: "tool-error" },
           };
+          toolOutcome = "error";
+        }
+        if (context.signal.aborted) {
+          toolOutcome = "cancelled";
+          await context.extensionHost?.emit({
+            type: "after-tool",
+            sessionId: context.sessionId,
+            toolCallId: toolCall.id,
+            name: toolCall.name,
+            outcome: toolOutcome,
+          });
+          status = "failed";
+          terminalReason = "aborted";
+          break;
         }
         const metadata = stableMetadata(result.metadata);
         const resultEvent: StreamEvent = {
@@ -326,12 +446,20 @@ export class TaskLoop {
           type: "tool-progress",
           message: `finished ${toolCall.name}`,
         });
-        if (/(write|patch|edit|apply)/iu.test(toolCall.name)) {
-          await context.emitUiEvent?.({
-            type: "diff-summary",
-            summary: `${toolCall.name} changed workspace files`,
-          });
-        }
+        await context.extensionHost?.emit({
+          type: "after-tool",
+          sessionId: context.sessionId,
+          toolCallId: toolCall.id,
+          name: toolCall.name,
+          outcome: result.isError ? "error" : toolOutcome,
+        });
+        await context.emitUiEvent?.({
+          type: "audit",
+          operation: `tool:${toolCall.name}`,
+          outcome: result.isError ? "failed" : "completed",
+          requestId: toolCall.id,
+          sessionId: context.sessionId,
+        });
         const toolMessage: Message = {
           role: "tool",
           toolCallId: toolCall.id,
@@ -368,6 +496,17 @@ export class TaskLoop {
     }
     if (state.failures.length > 0) {
       status = "failed";
+    }
+    if (context.snapshotStore && context.snapshotId) {
+      const diff = await context.snapshotStore.diff(
+        context.snapshotId,
+        context.signal.aborted ? undefined : context.signal,
+      );
+      await context.emitUiEvent?.({
+        type: "diff-summary",
+        summary: diff.summary,
+        files: diff.files,
+      });
     }
     const summary = createResultSummary({
       task: context.task,
