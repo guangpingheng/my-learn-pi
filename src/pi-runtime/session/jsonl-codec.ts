@@ -1,0 +1,219 @@
+import { isAgentMessage, type AgentMessage } from "../protocol/messages.js";
+import {
+  isSessionEntry,
+  type SessionEntry,
+  type SessionHeader,
+} from "../protocol/entries.js";
+
+export interface LegacySessionMessageEntry {
+  type: "message";
+  timestamp: string;
+  message: AgentMessage;
+}
+
+export type SessionDocumentEntry =
+  Exclude<SessionEntry, SessionHeader> | LegacySessionMessageEntry;
+
+export interface SessionDocument {
+  header: SessionHeader;
+  entries: SessionDocumentEntry[];
+  invalidTail?: string[];
+}
+
+export class SessionCodecError extends Error {
+  public constructor(
+    message: string,
+    public readonly line: number,
+    public readonly validPrefix?: SessionDocument,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = "SessionCodecError";
+  }
+}
+
+export function encodeEntry(entry: SessionEntry): string {
+  if (!isSessionEntry(entry)) {
+    throw new TypeError("Cannot encode an invalid session entry");
+  }
+  return JSON.stringify(entry);
+}
+
+export function decodeLine(line: string): SessionEntry {
+  assertSingleRecord(line);
+  let value: unknown;
+  try {
+    value = JSON.parse(line) as unknown;
+  } catch (error) {
+    throw new SyntaxError("Invalid JSON session record", { cause: error });
+  }
+  assertKnownEntry(value);
+  return value;
+}
+
+export async function readSession(
+  input: AsyncIterable<string>,
+): Promise<SessionDocument> {
+  let buffer = "";
+  let lineNumber = 0;
+  let document: SessionDocument | undefined;
+
+  for await (const chunk of input) {
+    assertFraming(chunk);
+    buffer += chunk;
+    let separator = buffer.indexOf("\n");
+    while (separator !== -1) {
+      const line = buffer.slice(0, separator);
+      buffer = buffer.slice(separator + 1);
+      lineNumber += 1;
+      document = parseCompleteLine(line, lineNumber, document);
+      separator = buffer.indexOf("\n");
+    }
+  }
+
+  if (buffer.length > 0) {
+    try {
+      document = parseCompleteLine(buffer, lineNumber + 1, document);
+    } catch (error) {
+      if (isIncompleteJsonError(error)) {
+        if (!document) {
+          throw error;
+        }
+        return { ...document, invalidTail: [buffer] };
+      }
+      throw error;
+    }
+  }
+
+  if (!document) {
+    throw new SessionCodecError("Session is missing its header", 1);
+  }
+  return document;
+}
+
+function parseCompleteLine(
+  line: string,
+  lineNumber: number,
+  document: SessionDocument | undefined,
+): SessionDocument {
+  if (line.length === 0) {
+    throw malformedLine(lineNumber, document, "empty session record");
+  }
+
+  let value: unknown;
+  try {
+    value = JSON.parse(line) as unknown;
+  } catch (error) {
+    throw new SessionCodecError(
+      `Invalid JSON session record at line ${lineNumber}`,
+      lineNumber,
+      document,
+      { cause: error },
+    );
+  }
+
+  if (!document) {
+    if (!isSessionEntry(value) || value.type !== "session") {
+      throw malformedLine(lineNumber, undefined, "invalid session header");
+    }
+    return { header: value, entries: [] };
+  }
+
+  const entry = document.header.version === 1 ? parseV1Entry(value) : value;
+  if (document.header.version === 1 && isLegacySessionEntry(entry)) {
+    return { ...document, entries: [...document.entries, entry] };
+  }
+  if (!isSessionEntry(entry) || entry.type === "session") {
+    throw malformedLine(lineNumber, document, describeInvalidEntry(value));
+  }
+  return { ...document, entries: [...document.entries, entry] };
+}
+
+function parseV1Entry(value: unknown): unknown {
+  if (isLegacySessionEntry(value)) return value;
+  return value;
+}
+
+function assertSingleRecord(line: string): void {
+  if (/[\n\r\u2028\u2029]/u.test(line)) {
+    throw new TypeError("Expected a single LF-delimited record");
+  }
+}
+
+function assertFraming(chunk: string): void {
+  if (/[\r\u2028\u2029]/u.test(chunk)) {
+    throw new TypeError("Session framing must use LF only");
+  }
+}
+
+function assertKnownEntry(value: unknown): asserts value is SessionEntry {
+  if (!isRecord(value)) {
+    throw new TypeError("Session record must be a JSON object");
+  }
+  if (value.type === "session" && !isSessionEntry(value)) {
+    throw new TypeError("Invalid session header");
+  }
+  if (typeof value.type === "string" && !isKnownEntryType(value.type)) {
+    throw new TypeError(`unknown session entry type: ${value.type}`);
+  }
+  if (!isSessionEntry(value)) {
+    throw new TypeError("Invalid session entry");
+  }
+}
+
+function isKnownEntryType(type: string): boolean {
+  return [
+    "session",
+    "message",
+    "compaction",
+    "branch_summary",
+    "model_change",
+    "thinking_level_change",
+    "custom",
+    "custom_message",
+    "label",
+  ].includes(type);
+}
+
+function isLegacySessionEntry(value: unknown): value is LegacySessionMessageEntry {
+  return (
+    isRecord(value) &&
+    value.type === "message" &&
+    typeof value.timestamp === "string" &&
+    isAgentMessage(value.message) &&
+    !Object.hasOwn(value, "id") &&
+    !Object.hasOwn(value, "parentId")
+  );
+}
+
+function isIncompleteJsonError(error: unknown): boolean {
+  return (
+    error instanceof SyntaxError ||
+    (error instanceof SessionCodecError && error.cause instanceof SyntaxError)
+  );
+}
+
+function malformedLine(
+  lineNumber: number,
+  document: SessionDocument | undefined,
+  reason: string,
+): SessionCodecError {
+  return new SessionCodecError(
+    `Invalid session record at line ${lineNumber}: ${reason}`,
+    lineNumber,
+    document,
+  );
+}
+
+function describeInvalidEntry(value: unknown): string {
+  if (isRecord(value) && typeof value.type === "string") {
+    return isKnownEntryType(value.type)
+      ? "invalid session entry"
+      : `unknown session entry type: ${value.type}`;
+  }
+  return "invalid session entry";
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
