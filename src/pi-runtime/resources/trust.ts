@@ -1,5 +1,5 @@
 import { mkdir, writeFile } from "node:fs/promises";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 
@@ -99,8 +99,7 @@ export function resolveProjectResources(
   trust: TrustDecision | TrustLevel,
 ): ResourceVisibility {
   const decision = typeof trust === "string" ? trust : trust.decision;
-  const trustedProject =
-    typeof trust === "string" || canonicalPath(cwd) === canonicalPath(trust.cwd);
+  const trustedProject = trustAppliesToCwd(cwd, trust);
   const visible = decision === "always" && trustedProject;
   return {
     settings: visible,
@@ -112,6 +111,13 @@ export function resolveProjectResources(
 
 export function trustDecisionValue(trust: TrustDecision | TrustLevel): TrustLevel {
   return typeof trust === "string" ? trust : trust.decision;
+}
+
+export function trustAppliesToCwd(
+  cwd: string,
+  trust: TrustDecision | TrustLevel,
+): boolean {
+  return typeof trust === "string" || canonicalPath(cwd) === canonicalPath(trust.cwd);
 }
 
 export function canonicalPath(path: string): string {
@@ -163,12 +169,34 @@ function parseTrustFile(value: string): TrustFile | undefined {
 // A malformed trust file is treated as invalid rather than granting project access.
 // The sync read keeps get() side-effect free and matches its synchronous contract.
 function readStoredFile(filePath: string): TrustFile | undefined {
-  if (!existsSync(filePath)) {
-    return {};
+  let stat;
+  try {
+    stat = lstatSync(filePath);
+  } catch (error: unknown) {
+    if (isMissingPathError(error)) {
+      return {};
+    }
+    return undefined;
+  }
+  if (stat.isSymbolicLink()) {
+    try {
+      realpathSync(filePath);
+    } catch {
+      return undefined;
+    }
   }
   try {
     return parseTrustFile(readFileSync(filePath, "utf8"));
   } catch {
     return undefined;
   }
+}
+
+function isMissingPathError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code?: unknown }).code === "ENOENT"
+  );
 }

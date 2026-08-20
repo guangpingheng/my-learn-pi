@@ -131,6 +131,22 @@ describe("S12 context files", () => {
     expect(files.map((file) => file.path)).toContain(join(actual, "AGENTS.md"));
     expect(files.every((file) => !file.path.startsWith(`${linked}/`))).toBe(true);
   });
+
+  it("does not mark project B context trusted with project A trust", async () => {
+    const projectA = await temporaryDirectory();
+    const projectB = await temporaryDirectory();
+    await writeFile(join(projectB, "AGENTS.md"), "project B instructions");
+
+    const files = await new ContextFileLoader().load(projectB, {
+      trust: { cwd: projectA, decision: "always" },
+    });
+
+    expect(
+      files.find((file) => file.path === join(projectB, "AGENTS.md")),
+    ).toMatchObject({
+      trust: "untrusted",
+    });
+  });
 });
 
 describe("S12 skills", () => {
@@ -173,6 +189,29 @@ describe("S12 skills", () => {
     );
 
     expect((await registry.expand("deferred")).content).toBe("updated body");
+  });
+
+  it("reports a full-content descriptor hash that changes with the body", async () => {
+    const root = await temporaryDirectory();
+    const path = await createSkill(root, "hashed", "first body");
+    const registry = new SkillRegistry();
+
+    const [before] = await registry.discover(
+      [{ path: root, source: "global" }],
+      "always",
+    );
+    await writeFile(
+      path,
+      "---\nname: hashed\ndescription: hash test\n---\nsecond body",
+    );
+    const [after] = await registry.discover(
+      [{ path: root, source: "global" }],
+      "always",
+    );
+
+    expect(before?.contentHash).toHaveLength(64);
+    expect(after?.contentHash).toHaveLength(64);
+    expect(after?.contentHash).not.toBe(before?.contentHash);
   });
 
   it("uses literal replacement values during argument expansion", async () => {
@@ -234,14 +273,29 @@ describe("S12 skills", () => {
         await registry.discover([projectPath(projectA), projectPath(projectB)], trust)
       ).map((skill) => skill.name),
     ).toEqual(["project-a"]);
+    const global = await temporaryDirectory();
+    await createSkill(global, "global-skill", "global body");
     expect(
-      (
-        await registry.discover(
-          [join(projectA, ".pi", "skills"), join(projectB, ".pi", "skills")],
-          trust,
-        )
-      ).map((skill) => skill.name),
-    ).toEqual(["project-a"]);
+      (await registry.discover([global], trust)).map((skill) => skill.name),
+    ).toEqual(["global-skill"]);
+  });
+
+  it("requires a trusted cwd for explicitly project-scoped bare always trust", async () => {
+    const project = await temporaryDirectory();
+    await createSkill(join(project, ".pi", "skills"), "scoped", "scoped body");
+
+    const unscoped = new SkillRegistry();
+    expect(await unscoped.discover([projectPath(project)], "always")).toEqual([]);
+    expect(unscoped.diagnostics).toEqual([
+      expect.objectContaining({ type: "trust", path: projectPath(project).path }),
+    ]);
+
+    const scoped = new SkillRegistry({ cwd: project });
+    expect(
+      (await scoped.discover([projectPath(project)], "always")).map(
+        (skill) => skill.name,
+      ),
+    ).toEqual(["scoped"]);
   });
 
   it("rejects project skill roots whose real path escapes the trusted project", async () => {
@@ -325,6 +379,8 @@ describe("S12 project trust", () => {
     const store = new TrustStore({ homeDir: home, nonInteractive: true });
 
     expect(store.get(cwd).decision).toBe("never");
+    const absentInteractive = new TrustStore({ homeDir: home });
+    expect(absentInteractive.get(cwd).decision).toBe("ask");
     await mkdir(join(home, ".pi", "agent"), { recursive: true });
     await writeFile(join(home, ".pi", "agent", "trust.json"), "not json");
     expect(new TrustStore({ homeDir: home }).get(cwd).decision).toBe("never");
@@ -345,6 +401,16 @@ describe("S12 project trust", () => {
     const trustPath = join(home, "trust-directory");
     await mkdir(cwd);
     await mkdir(trustPath);
+
+    expect(new TrustStore({ filePath: trustPath }).get(cwd).decision).toBe("never");
+  });
+
+  it("fails closed for a dangling trust-file symlink", async () => {
+    const home = await temporaryDirectory();
+    const cwd = join(home, "project");
+    const trustPath = join(home, "trust.json");
+    await mkdir(cwd);
+    await symlink(join(home, "missing-trust.json"), trustPath);
 
     expect(new TrustStore({ filePath: trustPath }).get(cwd).decision).toBe("never");
   });

@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import {
   canonicalPath,
   isPathInside as isTrustedPathInside,
+  trustAppliesToCwd,
   trustDecisionValue,
   type TrustDecision,
   type TrustLevel,
@@ -63,7 +64,9 @@ export class ContextFileLoader {
     }
     const trust = options.trust ?? this.trust;
     const projectTrust: ContextFileTrust =
-      trust !== undefined && trustDecisionValue(trust) === "always"
+      trust !== undefined &&
+      trustDecisionValue(trust) === "always" &&
+      trustAppliesToCwd(current, trust)
         ? "trusted"
         : "untrusted";
     const files: ContextFile[] = [];

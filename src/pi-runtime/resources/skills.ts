@@ -1,4 +1,6 @@
 import { lstat, open, readdir, readFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { createHash } from "node:crypto";
 import { resolve, sep } from "node:path";
 
 import {
@@ -25,6 +27,10 @@ export interface SkillDescriptor {
   contentHash: string;
 }
 
+export interface SkillRegistryOptions {
+  cwd?: string;
+}
+
 export interface ExpandedSkill {
   name: string;
   path: string;
@@ -33,12 +39,18 @@ export interface ExpandedSkill {
   contentHash: string;
 }
 
-export interface SkillDiagnostic {
-  type: "duplicate";
-  name: string;
-  kept: string;
-  ignored: string;
-}
+export type SkillDiagnostic =
+  | {
+      type: "duplicate";
+      name: string;
+      kept: string;
+      ignored: string;
+    }
+  | {
+      type: "trust";
+      path: string;
+      message: string;
+    };
 
 interface SkillFrontmatter {
   name: string;
@@ -59,6 +71,11 @@ const sourcePriority: Record<SkillSource, number> = {
 export class SkillRegistry {
   readonly diagnostics: SkillDiagnostic[] = [];
   private readonly descriptors = new Map<string, SkillDescriptor>();
+  private readonly cwd?: string;
+
+  constructor(options: SkillRegistryOptions = {}) {
+    this.cwd = options.cwd === undefined ? undefined : resolve(options.cwd);
+  }
 
   async discover(
     paths: readonly (string | SkillSearchPath)[],
@@ -68,17 +85,32 @@ export class SkillRegistry {
     this.descriptors.clear();
     const candidates: SkillDescriptor[] = [];
     const trustValue = trustDecisionValue(trust);
-    const trustCwd = typeof trust === "string" ? undefined : resolve(trust.cwd);
+    const trustCwd = typeof trust === "string" ? this.cwd : resolve(trust.cwd);
     const trustRoot = trustCwd === undefined ? undefined : canonicalPath(trustCwd);
 
     for (const input of paths) {
       const searchPath = normalizeSearchPath(input, trustCwd);
+      if (searchPath.source === "project" && trustValue !== "always") {
+        continue;
+      }
+      if (searchPath.source === "project" && trustRoot === undefined) {
+        this.diagnostics.push({
+          type: "trust",
+          path: searchPath.path,
+          message: "Project skills require a trusted project cwd",
+        });
+        continue;
+      }
       if (
         searchPath.source === "project" &&
-        (trustValue !== "always" ||
-          trustRoot === undefined ||
-          !isPathInside(trustRoot, searchPath.path))
+        trustRoot !== undefined &&
+        !isPathInside(trustRoot, searchPath.path)
       ) {
+        this.diagnostics.push({
+          type: "trust",
+          path: searchPath.path,
+          message: "Project skill path is outside the trusted project cwd",
+        });
         continue;
       }
       const files = await findSkillFiles(searchPath.path);
@@ -149,7 +181,8 @@ function normalizeSearchPath(
     return { path: resolve(input.path), source: input.source };
   }
   const path = resolve(input);
-  return { path, source: trustCwd === undefined ? "global" : "project" };
+  const isProject = trustCwd !== undefined && isLexicallyInside(trustCwd, path);
+  return { path, source: isProject ? "project" : "global" };
 }
 
 async function findSkillFiles(root: string): Promise<string[]> {
@@ -191,6 +224,12 @@ async function findSkillFiles(root: string): Promise<string[]> {
   return files.sort((left, right) => left.localeCompare(right));
 }
 
+function isLexicallyInside(root: string, candidate: string): boolean {
+  const base = resolve(root);
+  const target = resolve(candidate);
+  return target === base || target.startsWith(`${base}${sep}`);
+}
+
 async function readSkill(path: string): Promise<SkillFrontmatter> {
   const content = await readFile(path, "utf8");
   return parseSkill(content, path, await hash(content));
@@ -211,7 +250,8 @@ async function readSkillMetadata(path: string): Promise<SkillFrontmatter> {
       const end = frontmatterEnd(prefix);
       if (end !== undefined) {
         const metadataText = prefix.slice(0, end);
-        return parseSkill(metadataText, path, await hash(metadataText));
+        const metadata = parseSkill(metadataText, path, "");
+        return { ...metadata, contentHash: await hashFile(path) };
       }
     }
   } finally {
@@ -312,6 +352,13 @@ function escapeRegExp(value: string): string {
 }
 
 async function hash(value: string): Promise<string> {
-  const { createHash } = await import("node:crypto");
   return createHash("sha256").update(value).digest("hex");
+}
+
+async function hashFile(path: string): Promise<string> {
+  const digest = createHash("sha256");
+  for await (const chunk of createReadStream(path)) {
+    digest.update(chunk);
+  }
+  return digest.digest("hex");
 }
