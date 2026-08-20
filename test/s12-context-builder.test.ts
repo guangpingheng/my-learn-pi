@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { CompactionManager } from "../src/pi-runtime/context/compaction.js";
+import { buildContextEntries } from "../src/pi-runtime/session/context-builder.js";
 import { SessionManager } from "../src/pi-runtime/session/session-manager.js";
 
 const now = () => "2026-08-20T00:00:00.000Z";
@@ -60,6 +61,9 @@ describe("Pi session context construction", () => {
     ]);
     expect(context.messages).not.toContainEqual(
       expect.objectContaining({ hidden: true }),
+    );
+    expect(session.buildContextEntries().map((entry) => entry.type)).not.toContain(
+      "custom",
     );
   });
 
@@ -142,6 +146,45 @@ describe("Pi session context construction", () => {
       "toolResult",
     ]);
     expect(call).not.toBe(session.getLeafId());
+  });
+
+  it("rejects missing and off-branch compaction checkpoints", () => {
+    const session = SessionManager.inMemory("/fixture/project", { now });
+    const root = session.appendMessage(userMessage("root", 1));
+    const firstBranch = session.appendMessage(userMessage("first", 2));
+    session.branch(root);
+    session.appendMessage(userMessage("second", 3));
+
+    expect(() =>
+      session.appendCompaction({
+        summary: "missing",
+        firstKeptEntryId: "missing",
+        tokensBefore: 1,
+      }),
+    ).toThrow(/firstKeptEntryId.*active branch|checkpoint/i);
+    expect(() =>
+      session.appendCompaction({
+        summary: "off branch",
+        firstKeptEntryId: firstBranch,
+        tokensBefore: 1,
+      }),
+    ).toThrow(/firstKeptEntryId.*active branch|checkpoint/i);
+
+    const invalidCheckpoint = {
+      type: "compaction" as const,
+      id: "invalid-checkpoint",
+      parentId: session.getLeafId(),
+      timestamp: "2026-08-20T00:00:04.000Z",
+      summary: "invalid",
+      firstKeptEntryId: "missing",
+      tokensBefore: 1,
+    };
+    expect(() =>
+      buildContextEntries(
+        [...session.getEntries(), invalidCheckpoint],
+        invalidCheckpoint.id,
+      ),
+    ).toThrow(/firstKeptEntryId.*active branch|checkpoint/i);
   });
 
   it("returns the latest model and thinking settings from the active branch", () => {

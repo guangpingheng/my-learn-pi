@@ -24,8 +24,12 @@ import type {
   UserContent,
 } from "../protocol/messages.js";
 import { isAgentMessage } from "../protocol/messages.js";
-import { encodeEntry } from "./jsonl-codec.js";
-import type { SessionDocument, SessionDocumentEntry } from "./jsonl-codec.js";
+import {
+  SessionCodecError,
+  encodeEntry,
+  type SessionDocument,
+  type SessionDocumentEntry,
+} from "./jsonl-codec.js";
 import { migrateSession } from "./migrations.js";
 import {
   SessionTree,
@@ -290,6 +294,11 @@ export class SessionManager {
         : inputOrSummary;
     if (!input.firstKeptEntryId)
       throw new Error("Compaction requires firstKeptEntryId");
+    if (!this.getBranch().some((entry) => entry.id === input.firstKeptEntryId)) {
+      throw new Error(
+        `Compaction firstKeptEntryId ${input.firstKeptEntryId} is not on the active branch`,
+      );
+    }
     const entry = this.append({
       type: "compaction",
       summary: input.summary,
@@ -507,39 +516,65 @@ const SESSION_NAME_TYPE = "pi.session.name";
 function readSessionFile(path: string): SessionDocument & { recovered: boolean } {
   const contents = readFileSync(path, "utf8");
   const lines = contents.split("\n");
-  const values: unknown[] = [];
+  let header: SessionHeader | undefined;
+  const entries: SessionDocumentEntry[] = [];
   let recovered = false;
   for (const [index, line] of lines.entries()) {
     if (line === "") continue;
+    let value: unknown;
     try {
-      values.push(JSON.parse(line) as unknown);
+      value = JSON.parse(line) as unknown;
     } catch (error) {
       if (
         index === lines.length - 1 &&
         !contents.endsWith("\n") &&
         isIncompleteTail(line)
-      )
+      ) {
+        if (header === undefined) {
+          throw new SessionCodecError(
+            `Invalid session record at line ${index + 1}`,
+            index + 1,
+            undefined,
+            { cause: error },
+          );
+        }
         recovered = true;
-      if (recovered) break;
-      throw new Error(`Invalid session record at line ${index + 1}`, { cause: error });
+        return { header, entries, invalidTail: [line], recovered };
+      }
+      throw new SessionCodecError(
+        `Invalid session record at line ${index + 1}`,
+        index + 1,
+        header === undefined ? undefined : { header, entries: entries.slice() },
+        { cause: error },
+      );
+    }
+    if (header === undefined) {
+      if (!isSessionEntry(value) || value.type !== "session") {
+        throw new SessionCodecError(
+          `Invalid session record at line ${index + 1}: invalid session header`,
+          index + 1,
+        );
+      }
+      header = value;
+    } else if (
+      isSessionRecord(value) ||
+      isLegacySessionMessage(value, header.version)
+    ) {
+      entries.push(value as SessionDocumentEntry);
+    } else {
+      throw new SessionCodecError(
+        `Invalid session record at line ${index + 1}: invalid session entry`,
+        index + 1,
+        { header, entries: entries.slice() },
+      );
     }
   }
-  const header = values[0];
-  if (!isSessionEntry(header) || header.type !== "session")
-    throw new Error("Session is missing its header");
-  const rawEntries = values.slice(1);
-  const validEntries: unknown[] = [];
-  for (const entry of rawEntries) {
-    if (isSessionRecord(entry) || isLegacySessionMessage(entry, header.version)) {
-      validEntries.push(entry);
-    } else {
-      recovered = true;
-      break;
-    }
+  if (header === undefined) {
+    throw new SessionCodecError("Session is missing its header", 1);
   }
   return {
     header,
-    entries: validEntries as SessionDocumentEntry[],
+    entries,
     recovered,
   };
 }

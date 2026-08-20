@@ -18,13 +18,21 @@ export class SessionTree {
   public constructor(entries: SessionRecord[] = [], leafId?: string | null) {
     this.entries = entries.slice();
     for (const entry of this.entries) {
+      if (this.byId.has(entry.id)) {
+        throw new Error(`Duplicate entry ID ${entry.id}`);
+      }
       this.byId.set(entry.id, entry);
       if (entry.type === "label") this.applyLabel(entry);
     }
-    this.leafId = leafId === undefined ? (this.entries.at(-1)?.id ?? null) : leafId;
-    if (this.leafId !== null && !this.byId.has(this.leafId)) {
-      this.leafId = this.entries.at(-1)?.id ?? null;
+    for (const entry of this.entries) {
+      if (entry.parentId !== null && !this.byId.has(entry.parentId)) {
+        throw new Error(`Dangling parent ${entry.parentId} for entry ${entry.id}`);
+      }
+      this.assertAcyclic(entry);
     }
+    this.leafId = leafId === undefined ? (this.entries.at(-1)?.id ?? null) : leafId;
+    if (this.leafId !== null && !this.byId.has(this.leafId))
+      throw new Error(`Unknown active leaf ${this.leafId}`);
   }
 
   public append(entry: SessionRecord): void {
@@ -66,7 +74,9 @@ export class SessionTree {
     const branch: SessionRecord[] = [];
     let current = this.byId.get(fromId ?? this.leafId ?? "");
     const visited = new Set<string>();
-    while (current && !visited.has(current.id)) {
+    while (current) {
+      if (visited.has(current.id))
+        throw new Error(`Cycle detected at entry ${current.id}`);
       visited.add(current.id);
       branch.push(current);
       current = current.parentId === null ? undefined : this.byId.get(current.parentId);
@@ -115,5 +125,16 @@ export class SessionTree {
         value: entry.label,
         timestamp: entry.timestamp,
       });
+  }
+
+  private assertAcyclic(start: SessionRecord): void {
+    const visited = new Set<string>();
+    let current: SessionRecord | undefined = start;
+    while (current !== undefined) {
+      if (visited.has(current.id))
+        throw new Error(`Cycle detected at entry ${current.id}`);
+      visited.add(current.id);
+      current = current.parentId === null ? undefined : this.byId.get(current.parentId);
+    }
   }
 }

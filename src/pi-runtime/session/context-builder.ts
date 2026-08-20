@@ -28,20 +28,21 @@ export function buildContextEntries(
 ): ContextEntry[] {
   const path = buildPath(entries, leafId);
   const compaction = [...path].reverse().find(isCompaction);
-  if (compaction === undefined) return path;
+  if (compaction === undefined) return path.filter((entry) => entry.type !== "custom");
 
   const compactionIndex = path.findIndex((entry) => entry.id === compaction.id);
+  const keptIndex = path.findIndex((entry) => entry.id === compaction.firstKeptEntryId);
+  if (keptIndex < 0 || keptIndex >= compactionIndex) {
+    throw new Error(
+      `Compaction firstKeptEntryId ${compaction.firstKeptEntryId} is not on the active branch`,
+    );
+  }
   const selected: SessionRecord[] = [compaction];
   if (compaction.retainedTail === undefined) {
-    const keptIndex = path.findIndex(
-      (entry) => entry.id === compaction.firstKeptEntryId,
-    );
-    if (keptIndex >= 0 && keptIndex < compactionIndex) {
-      selected.push(...path.slice(keptIndex, compactionIndex));
-    }
+    selected.push(...path.slice(keptIndex, compactionIndex));
   }
   selected.push(...path.slice(compactionIndex + 1));
-  return selected;
+  return selected.filter((entry) => entry.type !== "custom");
 }
 
 export function buildSessionContext(
