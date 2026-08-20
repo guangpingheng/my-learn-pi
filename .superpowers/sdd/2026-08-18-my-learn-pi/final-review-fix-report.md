@@ -37,3 +37,19 @@ All commands ran in the isolated implementation worktree with no API key and no 
 - Workspace protections remain application-level checks and are not a container or OS sandbox.
 - The interactive REPL still requires a configured real provider; deterministic no-key coverage uses the direct chapter examples and fake-provider tests.
 - No live-provider smoke test or GitHub push was performed in this fix wave.
+
+## Follow-up Blocker Fix
+
+Date: 2026-08-20
+
+Interactive `--resume` could accept a second task while `CodingAgent` recovered only the prior message history. The agent now appends and persists a non-blank resumed task before the model request, while initial runs and resume-without-new-task runs retain their existing behavior.
+
+The regression uses the real `createApp`/`CodingAgent`, scripted provider, and JSONL session path. It verifies the initial task, resumed second task, no-task resume request context, and persisted user-message history.
+
+Follow-up verification:
+
+- Focused resume regression: passed.
+- `npm run check`: passed typecheck, lint, and Prettier.
+- `npm test`: 19 test files passed, 163 tests passed.
+- `npm run smoke`: passed typecheck and the same 163-test no-key suite.
+- `npm run docs:smoke`: passed 11 chapters, command references, tracked-file hygiene, and S01/S04/S11 default example execution.

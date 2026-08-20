@@ -70,6 +70,63 @@ describe("my-pi configuration", () => {
 });
 
 describe("my-pi coding agent", () => {
+  it("appends a resumed task to provider context and persisted session history", async () => {
+    const workspaceRoot = await mkdtemp(join(tmpdir(), "my-pi-resume-task-"));
+    const sessionRoot = await mkdtemp(join(tmpdir(), "my-pi-resume-task-sessions-"));
+    roots.push(workspaceRoot, sessionRoot);
+    const provider = new ScriptedProvider([
+      response({ type: "done", reason: "stop" }),
+      response({ type: "done", reason: "stop" }),
+      response({ type: "done", reason: "stop" }),
+    ]);
+    const app = createApp({
+      config: resolveConfig(
+        ["--workspace", workspaceRoot, "--session-root", sessionRoot],
+        {},
+        {},
+      ),
+      provider,
+    });
+
+    for await (const event of app.agent.run("first task", {
+      sessionId: "resume-task",
+    })) {
+      void event;
+    }
+    for await (const event of app.agent.run("second task", {
+      sessionId: "resume-task",
+      resume: true,
+    })) {
+      void event;
+    }
+    for await (const event of app.agent.run("", {
+      sessionId: "resume-task",
+      resume: true,
+    })) {
+      void event;
+    }
+
+    expect(provider.requests[0]?.messages.at(-1)).toEqual({
+      role: "user",
+      content: "first task",
+    });
+    expect(provider.requests[1]?.messages.at(-1)).toEqual({
+      role: "user",
+      content: "second task",
+    });
+    expect(provider.requests[2]?.messages.at(-1)).toEqual({
+      role: "user",
+      content: "second task",
+    });
+
+    const session = await app.sessionManager.startOrResume("resume-task");
+    const recovered = await session.recover();
+    expect(recovered.messages.filter((message) => message.role === "user")).toEqual([
+      { role: "user", content: "first task" },
+      { role: "user", content: "second task" },
+    ]);
+  });
+
   it("keeps approval and lifecycle composition injectable", async () => {
     const workspaceRoot = await mkdtemp(join(tmpdir(), "my-pi-injection-"));
     const sessionRoot = await mkdtemp(join(tmpdir(), "my-pi-injection-sessions-"));

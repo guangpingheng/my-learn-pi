@@ -64,13 +64,19 @@ export class CodingAgent {
       : undefined;
     await extensionHost.emit({ type: "session-start", sessionId: session.id });
     const recovered = options.resume ? await session.recover() : undefined;
-    const messages = recovered?.messages.length
-      ? recovered.messages
-      : await this.options.planner.buildInitialContext(
-          task,
-          this.options.config.workspaceRoot,
-        );
-    if (!recovered || recovered.messages.length === 0) {
+    let messages: Message[];
+    if (recovered?.messages.length) {
+      messages = [...recovered.messages];
+      if (task.trim()) {
+        const userMessage: Message = { role: "user", content: task };
+        messages.push(userMessage);
+        await session.appendMessage(userMessage);
+      }
+    } else {
+      messages = await this.options.planner.buildInitialContext(
+        task,
+        this.options.config.workspaceRoot,
+      );
       for (const message of messages) {
         await session.appendMessage(message);
       }
