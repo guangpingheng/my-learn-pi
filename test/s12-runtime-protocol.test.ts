@@ -215,6 +215,20 @@ describe("Pi runtime protocol", () => {
     ]);
   });
 
+  it("requires explicit versions on session headers", () => {
+    expect(
+      isSessionEntry({
+        type: "session",
+        id: "legacy",
+        timestamp: "now",
+        cwd: "/workspace",
+      }),
+    ).toBe(false);
+    expect(v1LinearSession[0]).toMatchObject({ type: "session", version: 1 });
+    expect(v2TreeSession[0]).toMatchObject({ type: "session", version: 2 });
+    expect(v3CustomSession[0]).toMatchObject({ type: "session", version: 3 });
+  });
+
   it("creates deterministic version 3 headers from supplied options", () => {
     expect(
       createSessionHeader("/workspace", {
@@ -245,8 +259,44 @@ describe("Pi runtime protocol", () => {
     expect(isAgentMessage({ role: "user" })).toBe(false);
     expect(isAgentMessage({ role: "system", content: "not supported" })).toBe(false);
     expect(
+      isAgentMessage({
+        role: "bashExecution",
+        command: "pwd",
+        output: "",
+        cancelled: false,
+        truncated: false,
+        timestamp: 1,
+      }),
+    ).toBe(false);
+    expect(
       isSessionEntry({ type: "unknown", id: "x", parentId: null, timestamp: "now" }),
     ).toBe(false);
+    expect(
+      isSessionEntry({
+        type: "message",
+        parentId: null,
+        timestamp: "now",
+        message: messages[0],
+      }),
+    ).toBe(false);
+    expect(
+      isSessionEntry({
+        type: "message",
+        id: "entry-1",
+        timestamp: "now",
+        message: messages[0],
+      }),
+    ).toBe(false);
+    expect(
+      isSessionEntry({
+        type: "label",
+        id: "label-1",
+        parentId: null,
+        timestamp: "now",
+        targetId: "entry-1",
+      }),
+    ).toBe(false);
+    expect(isSessionEntry(malformedEntry)).toBe(false);
     expect(isStreamEvent({ type: "text-delta" })).toBe(false);
     expect(isApplicationEvent({ type: "approval-request" })).toBe(false);
 
@@ -258,13 +308,46 @@ describe("Pi runtime protocol", () => {
     expect(isAgentMessage(inherited)).toBe(false);
   });
 
+  it("does not use polluted prototype discriminators or required fields", () => {
+    Object.defineProperties(Object.prototype, {
+      role: { configurable: true, value: "user" },
+      type: { configurable: true, value: "session" },
+      version: { configurable: true, value: 3 },
+    });
+    try {
+      expect(isAgentMessage({ content: "inherited", timestamp: 1 })).toBe(false);
+      expect(
+        isSessionEntry({ id: "session-1", timestamp: "now", cwd: "/workspace" }),
+      ).toBe(false);
+      expect(isStreamEvent({ text: "inherited" })).toBe(false);
+      expect(isApplicationEvent({ operation: "inherited" })).toBe(false);
+    } finally {
+      Reflect.deleteProperty(Object.prototype, "role");
+      Reflect.deleteProperty(Object.prototype, "type");
+      Reflect.deleteProperty(Object.prototype, "version");
+    }
+  });
+
   it("exports deterministic migration and malformed-entry fixtures", () => {
-    expect(v1LinearSession[0]).toMatchObject({ type: "session" });
-    expect(v2TreeSession[1]).toMatchObject({ parentId: null });
-    expect(v3CustomSession.some((entry) => entry.type === "custom")).toBe(true);
     expect(
-      compactionRetainedTailSession.some((entry) => entry.type === "compaction"),
+      v1LinearSession
+        .slice(1)
+        .every((entry) => !("id" in entry) && !("parentId" in entry)),
     ).toBe(true);
-    expect(malformedEntry).toMatchObject({ type: "message" });
+    expect(v2TreeSession.slice(1).every((entry) => isSessionEntry(entry))).toBe(true);
+    expect(v3CustomSession.every((entry) => isSessionEntry(entry))).toBe(true);
+    expect(v3CustomSession[1]).toMatchObject({
+      type: "custom",
+      customType: "fixture.custom",
+    });
+    expect(compactionRetainedTailSession.every((entry) => isSessionEntry(entry))).toBe(
+      true,
+    );
+    expect(compactionRetainedTailSession[1]).toMatchObject({
+      type: "compaction",
+      firstKeptEntryId: "message-2",
+      retainedTail: [{ role: "user", content: "retained", timestamp: 2 }],
+    });
+    expect(isSessionEntry(malformedEntry)).toBe(false);
   });
 });

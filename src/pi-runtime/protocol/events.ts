@@ -52,7 +52,7 @@ export type ApplicationEvent =
   | { type: "final-result"; summary: string };
 
 export function isStreamEvent(value: unknown): value is StreamEvent {
-  if (!isPlainObject(value) || typeof value.type !== "string") return false;
+  if (!isPlainObject(value) || !hasString(value, "type")) return false;
   switch (value.type) {
     case "text-delta":
       return hasString(value, "text");
@@ -84,12 +84,16 @@ export function isStreamEvent(value: unknown): value is StreamEvent {
 }
 
 export function isApplicationEvent(value: unknown): value is ApplicationEvent {
-  if (!isPlainObject(value) || typeof value.type !== "string") return false;
+  if (!isPlainObject(value) || !hasString(value, "type")) return false;
   switch (value.type) {
     case "approval-request":
       return hasString(value, "operation");
     case "approval-result":
-      return hasString(value, "operation") && typeof value.approved === "boolean";
+      return (
+        hasString(value, "operation") &&
+        hasOwn(value, "approved") &&
+        typeof value.approved === "boolean"
+      );
     case "tool-progress":
       return hasString(value, "message");
     case "diff-summary":
@@ -114,7 +118,12 @@ export function isApplicationEvent(value: unknown): value is ApplicationEvent {
 }
 
 function isSnapshotDiffFile(value: unknown): value is SnapshotDiffFile {
-  if (!isPlainObject(value) || !hasString(value, "path") || !isDiffStatus(value.status))
+  if (
+    !isPlainObject(value) ||
+    !hasString(value, "path") ||
+    !hasString(value, "status") ||
+    !isDiffStatus(value.status)
+  )
     return false;
   return isOptionalSnapshot(value, "before") && isOptionalSnapshot(value, "after");
 }

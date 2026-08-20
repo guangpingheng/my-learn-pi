@@ -132,7 +132,7 @@ export type AgentMessage =
   | CompactionSummaryMessage;
 
 export function isAgentMessage(value: unknown): value is AgentMessage {
-  if (!isPlainObject(value) || typeof value.role !== "string") return false;
+  if (!isPlainObject(value) || !hasString(value, "role")) return false;
 
   switch (value.role) {
     case "user":
@@ -167,7 +167,7 @@ export function isAgentMessage(value: unknown): value is AgentMessage {
     case "bashExecution":
       return (
         hasStrings(value, ["command", "output"]) &&
-        isOptionalFiniteNumberOrUndefined(value, "exitCode") &&
+        isFiniteNumberOrUndefined(value, "exitCode") &&
         isBoolean(value.cancelled) &&
         isBoolean(value.truncated) &&
         hasFiniteNumber(value, "timestamp") &&
@@ -216,20 +216,18 @@ function isJsonValueInternal(value: unknown, seen: Set<object>): value is JsonVa
 }
 
 function isUsage(value: unknown): value is Usage {
-  if (
-    !isPlainObject(value) ||
-    !isFiniteNumber(value.input) ||
-    !isFiniteNumber(value.output)
-  )
-    return false;
+  if (!isPlainObject(value)) return false;
   const cost = value.cost;
   return (
-    isFiniteNumber(value.cacheRead) &&
-    isFiniteNumber(value.cacheWrite) &&
-    isFiniteNumber(value.totalTokens) &&
+    hasFiniteNumber(value, "input") &&
+    hasFiniteNumber(value, "output") &&
+    hasFiniteNumber(value, "cacheRead") &&
+    hasFiniteNumber(value, "cacheWrite") &&
+    hasFiniteNumber(value, "totalTokens") &&
+    hasOwn(value, "cost") &&
     isPlainObject(cost) &&
     ["input", "output", "cacheRead", "cacheWrite", "total"].every((key) =>
-      isFiniteNumber(cost[key]),
+      hasFiniteNumber(cost, key),
     )
   );
 }
@@ -239,7 +237,7 @@ function isAssistantContentArray(value: unknown): value is AssistantContent[] {
 }
 
 function isAssistantContent(value: unknown): value is AssistantContent {
-  if (!isPlainObject(value) || typeof value.type !== "string") return false;
+  if (!isPlainObject(value) || !hasString(value, "type")) return false;
   if (value.type === "text") return hasString(value, "text");
   if (value.type === "thinking") {
     return (
@@ -265,7 +263,7 @@ function isUserContentArray(value: unknown): value is UserContent[] {
 }
 
 function isUserContent(value: unknown): value is UserContent {
-  if (!isPlainObject(value) || typeof value.type !== "string") return false;
+  if (!isPlainObject(value) || !hasString(value, "type")) return false;
   if (value.type === "text") return hasString(value, "text");
   return value.type === "image" && hasStrings(value, ["data", "mimeType"]);
 }
@@ -348,9 +346,9 @@ function isOptionalStringArray(value: Record<string, unknown>, key: string): boo
   );
 }
 
-function isOptionalFiniteNumberOrUndefined(
+function isFiniteNumberOrUndefined(
   value: Record<string, unknown>,
   key: string,
 ): boolean {
-  return !hasOwn(value, key) || value[key] === undefined || isFiniteNumber(value[key]);
+  return hasOwn(value, key) && (value[key] === undefined || isFiniteNumber(value[key]));
 }

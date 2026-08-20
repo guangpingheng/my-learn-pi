@@ -11,7 +11,7 @@ import {
 
 export interface SessionHeader {
   type: "session";
-  version?: 1 | 2 | 3;
+  version: 1 | 2 | 3;
   id: string;
   timestamp: string;
   cwd: string;
@@ -115,7 +115,7 @@ export function createSessionHeader(
 }
 
 export function isSessionEntry(value: unknown): value is SessionEntry {
-  if (!isPlainObject(value) || typeof value.type !== "string") return false;
+  if (!isPlainObject(value) || !hasString(value, "type")) return false;
   if (value.type === "session") return isSessionHeader(value);
   if (!isBaseEntry(value)) return false;
 
@@ -154,9 +154,8 @@ export function isSessionEntry(value: unknown): value is SessionEntry {
     case "label":
       return (
         hasString(value, "targetId") &&
-        (!hasOwn(value, "label") ||
-          value.label === undefined ||
-          typeof value.label === "string")
+        hasOwn(value, "label") &&
+        (value.label === undefined || typeof value.label === "string")
       );
     default:
       return false;
@@ -168,10 +167,8 @@ function isSessionHeader(value: Record<string, unknown>): boolean {
     hasString(value, "id") &&
     hasString(value, "timestamp") &&
     hasString(value, "cwd") &&
-    (!hasOwn(value, "version") ||
-      value.version === 1 ||
-      value.version === 2 ||
-      value.version === 3) &&
+    hasOwn(value, "version") &&
+    (value.version === 1 || value.version === 2 || value.version === 3) &&
     isOptionalString(value, "parentSession")
   );
 }
@@ -192,7 +189,7 @@ function isCustomMessageContent(value: unknown): boolean {
 }
 
 function isTextOrImage(value: unknown): boolean {
-  if (!isPlainObject(value) || typeof value.type !== "string") return false;
+  if (!isPlainObject(value) || !hasString(value, "type")) return false;
   if (value.type === "text") return hasString(value, "text");
   return value.type === "image" && hasStrings(value, ["data", "mimeType"]);
 }
@@ -214,6 +211,7 @@ function isUsage(value: unknown): value is Usage {
     ["input", "output", "cacheRead", "cacheWrite", "totalTokens"].every((key) =>
       hasFiniteNumber(value, key),
     ) &&
+    hasOwn(value, "cost") &&
     isPlainObject(cost) &&
     ["input", "output", "cacheRead", "cacheWrite", "total"].every((key) =>
       hasFiniteNumber(cost, key),

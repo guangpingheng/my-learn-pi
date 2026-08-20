@@ -1,6 +1,7 @@
 export const v1LinearSession = [
   {
     type: "session",
+    version: 1,
     id: "fixture-v1",
     timestamp: "2026-08-20T00:00:00.000Z",
     cwd: "/fixture/project",
