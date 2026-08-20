@@ -5,7 +5,7 @@ Scope: Public GitHub repository creation and push for `guangpingheng/my-learn-pi
 
 ## Status
 
-Completed. The public GitHub repository was created and commit `ef415e209cd7503665c637cdfcb829aa9c72ae45` was published on remote `main`.
+Completed. The public GitHub repository was created and final implementation commit `f9f4072a5d086b3419ad974acb071508c1b1ca46` was published on remote `main`.
 
 ## Initial Attempt Evidence
 
@@ -66,8 +66,8 @@ npm run check
   format:check: passed
 
 npm test
-  Test Files 18 passed (18)
-  Tests 153 passed (153)
+  Test Files 19 passed (19)
+  Tests 163 passed (163)
 
 npm run docs:smoke
   Documentation smoke passed: 11 chapters, 105 npm commands, 122 tracked files.
@@ -100,7 +100,7 @@ git ls-remote --heads origin
 Result:
 
 ```text
-ef415e209cd7503665c637cdfcb829aa9c72ae45	refs/heads/main
+f9f4072a5d086b3419ad974acb071508c1b1ca46	refs/heads/main
 ```
 
 ### Working tree and branch tracking
@@ -117,7 +117,7 @@ Results:
 
 ```text
 ## feature/my-learn-pi...origin/main
-* feature/my-learn-pi ef415e2 [origin/main] docs: record task 17 release blocker
+* feature/my-learn-pi f9f4072 [origin/main] fix: preserve tasks when resuming sessions
 + main                f2d6df2 (/Users/likunming/workspaces/ai/others/learn-pi) chore: ignore local worktrees
 origin/main
 ```
@@ -126,7 +126,7 @@ The worktree is clean. `feature/my-learn-pi` tracks `origin/main` and is at the 
 
 ## Final Commit
 
-The published commit is `ef415e209cd7503665c637cdfcb829aa9c72ae45` (`docs: record task 17 release blocker`). This corrected report is the only file changed for the Task 17 finalization.
+The published implementation commit is `f9f4072a5d086b3419ad974acb071508c1b1ca46` (`fix: preserve tasks when resuming sessions`). This report revision records the final review fix and publication state.
 
 ## Final Result
 
@@ -136,7 +136,5 @@ The repository is public, `main` is the default branch, and the published `main`
 
 ## Final Review Fix Wave
 
-The final review fix wave is committed locally as `33e9ac8` (`fix: close final review findings`).
-This is the implementation commit that must be published after the final fix review.
-The worktree has not pushed this new commit; the previously published remote commit remains
-`ef415e209cd7503665c637cdfcb829aa9c72ae45` until the release push is performed.
+The final review fix wave consists of `33e9ac8`, `20beef5`, and `f9f4072`; the final scoped review was clean.
+The latest implementation commit is published on remote `main`.
