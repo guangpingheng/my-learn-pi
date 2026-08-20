@@ -24,6 +24,7 @@
     "s09": "tsx sessions/zh/s09-pi-tui-events/main.ts",
     "s10": "tsx sessions/zh/s10-resilience/main.ts",
     "s11": "tsx sessions/zh/s11-production-coding-agent/main.ts",
+    "s12": "tsx sessions/zh/s12-runtime-compatibility/main.ts",
     "smoke": "npm run typecheck && npm test",
     "docs:smoke": "tsx scripts/docs-smoke.ts",
     "fixture:test": "vitest run examples/buggy-ts-project/test/slugify.test.ts",
