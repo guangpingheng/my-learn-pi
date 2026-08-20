@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
-import { lstat, readFile } from "node:fs/promises";
+import { lstat, readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 import {
+  canonicalPath,
+  isPathInside as isTrustedPathInside,
   trustDecisionValue,
   type TrustDecision,
   type TrustLevel,
@@ -52,7 +54,13 @@ export class ContextFileLoader {
       return [];
     }
 
-    const current = resolve(cwd);
+    let current: string;
+    try {
+      await realpath(cwd);
+      current = canonicalPath(cwd);
+    } catch {
+      return [];
+    }
     const trust = options.trust ?? this.trust;
     const projectTrust: ContextFileTrust =
       trust !== undefined && trustDecisionValue(trust) === "always"
@@ -166,7 +174,5 @@ async function isRegularFile(path: string): Promise<boolean> {
 // Kept as a small path guard for callers that pass a symlinked cwd. Resource files
 // themselves are checked with lstat, so loading never follows a file symlink.
 export function isPathInside(root: string, candidate: string): boolean {
-  const base = resolve(root);
-  const target = resolve(candidate);
-  return target === base || target.startsWith(`${base}${sep}`);
+  return isTrustedPathInside(root, candidate);
 }

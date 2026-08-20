@@ -1,7 +1,13 @@
-import { lstat, readdir, readFile } from "node:fs/promises";
+import { lstat, open, readdir, readFile } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 
-import { trustDecisionValue, type TrustDecision, type TrustLevel } from "./trust.js";
+import {
+  canonicalPath,
+  isPathInside,
+  trustDecisionValue,
+  type TrustDecision,
+  type TrustLevel,
+} from "./trust.js";
 
 export type SkillSource = "global" | "user" | "project" | "package" | "cli";
 
@@ -63,15 +69,21 @@ export class SkillRegistry {
     const candidates: SkillDescriptor[] = [];
     const trustValue = trustDecisionValue(trust);
     const trustCwd = typeof trust === "string" ? undefined : resolve(trust.cwd);
+    const trustRoot = trustCwd === undefined ? undefined : canonicalPath(trustCwd);
 
     for (const input of paths) {
       const searchPath = normalizeSearchPath(input, trustCwd);
-      if (searchPath.source === "project" && trustValue !== "always") {
+      if (
+        searchPath.source === "project" &&
+        (trustValue !== "always" ||
+          trustRoot === undefined ||
+          !isPathInside(trustRoot, searchPath.path))
+      ) {
         continue;
       }
       const files = await findSkillFiles(searchPath.path);
       for (const path of files) {
-        const frontmatter = await readSkill(path);
+        const frontmatter = await readSkillMetadata(path);
         candidates.push({
           name: frontmatter.name,
           description: frontmatter.description,
@@ -137,12 +149,11 @@ function normalizeSearchPath(
     return { path: resolve(input.path), source: input.source };
   }
   const path = resolve(input);
-  const isProject = trustCwd !== undefined && isInside(trustCwd, path);
-  return { path, source: isProject ? "project" : "global" };
+  return { path, source: trustCwd === undefined ? "global" : "project" };
 }
 
 async function findSkillFiles(root: string): Promise<string[]> {
-  const resolvedRoot = resolve(root);
+  const resolvedRoot = canonicalPath(root);
   const files: string[] = [];
   const pending: Array<{ path: string; depth: number }> = [
     { path: resolvedRoot, depth: 0 },
@@ -182,7 +193,38 @@ async function findSkillFiles(root: string): Promise<string[]> {
 
 async function readSkill(path: string): Promise<SkillFrontmatter> {
   const content = await readFile(path, "utf8");
-  const contentHash = await hash(content);
+  return parseSkill(content, path, await hash(content));
+}
+
+async function readSkillMetadata(path: string): Promise<SkillFrontmatter> {
+  const handle = await open(path, "r");
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  try {
+    while (totalBytes < 1024 * 1024) {
+      const chunk = Buffer.alloc(4096);
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, totalBytes);
+      if (bytesRead === 0) break;
+      chunks.push(chunk.subarray(0, bytesRead));
+      totalBytes += bytesRead;
+      const prefix = Buffer.concat(chunks).toString("utf8");
+      const end = frontmatterEnd(prefix);
+      if (end !== undefined) {
+        const metadataText = prefix.slice(0, end);
+        return parseSkill(metadataText, path, await hash(metadataText));
+      }
+    }
+  } finally {
+    await handle.close();
+  }
+  throw new Error(`SKILL.md has unterminated frontmatter: ${path}`);
+}
+
+function parseSkill(
+  content: string,
+  path: string,
+  contentHash: string,
+): SkillFrontmatter {
   const lines = content.split(/\r?\n/u);
   if (lines[0] !== "---") {
     throw new Error(`SKILL.md is missing frontmatter: ${path}`);
@@ -193,8 +235,11 @@ async function readSkill(path: string): Promise<SkillFrontmatter> {
   }
   const values = new Map<string, string>();
   for (const line of lines.slice(1, end)) {
+    if (line.trim().length === 0) continue;
     const separator = line.indexOf(":");
-    if (separator <= 0) continue;
+    if (separator <= 0) {
+      throw new Error(`Malformed frontmatter line in ${path}: ${line}`);
+    }
     const key = line.slice(0, separator).trim();
     const value = line
       .slice(separator + 1)
@@ -235,29 +280,31 @@ function expandArguments(
 ): string {
   const values = Array.isArray(args) ? args : Object.values(args);
   let expanded = content
-    .replace(/\$ARGUMENTS\b/gu, values.join(" "))
-    .replace(/\{\{args\}\}/gu, values.join(" "));
+    .replace(/\$ARGUMENTS\b/gu, () => values.join(" "))
+    .replace(/\{\{args\}\}/gu, () => values.join(" "));
   if (!Array.isArray(args)) {
     for (const [key, value] of Object.entries(args)) {
       expanded = expanded.replace(
         new RegExp(`\\{\\{${escapeRegExp(key)}\\}\\}`, "gu"),
-        value,
+        () => value,
       );
     }
   }
   for (let index = values.length; index >= 1; index -= 1) {
     expanded = expanded.replace(
       new RegExp(`\\$${index}\\b`, "gu"),
-      values[index - 1] ?? "",
+      () => values[index - 1] ?? "",
     );
   }
   return expanded;
 }
 
-function isInside(root: string, candidate: string): boolean {
-  const base = resolve(root);
-  const target = resolve(candidate);
-  return target === base || target.startsWith(`${base}${sep}`);
+function frontmatterEnd(content: string): number | undefined {
+  if (!content.startsWith("---\n") && !content.startsWith("---\r\n")) {
+    return undefined;
+  }
+  const match = /\r?\n---(?:\r?\n|$)/u.exec(content.slice(3));
+  return match === null ? undefined : 3 + match.index + match[0].length;
 }
 
 function escapeRegExp(value: string): string {

@@ -1,14 +1,14 @@
 import { mkdir, writeFile } from "node:fs/promises";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 
 export type TrustLevel = "ask" | "always" | "never";
 
 export interface TrustDecision {
   cwd: string;
   decision: TrustLevel;
-  source?: "default" | "stored" | "session" | "noninteractive";
+  source?: "default" | "stored" | "session" | "noninteractive" | "invalid";
 }
 
 export interface TrustStoreOptions {
@@ -45,13 +45,17 @@ export class TrustStore {
   }
 
   get(cwd: string): TrustDecision {
-    const project = resolve(cwd);
+    const project = canonicalPath(cwd);
     const sessionDecision = this.sessionDecisions.get(project);
     if (sessionDecision !== undefined) {
       return { cwd: project, decision: sessionDecision, source: "session" };
     }
 
-    const stored = this.readStored().projects?.[project];
+    const storedFile = this.readStored();
+    if (storedFile === undefined) {
+      return { cwd: project, decision: "never", source: "invalid" };
+    }
+    const stored = storedFile.projects?.[project];
     if (stored !== undefined) {
       return { cwd: project, decision: stored, source: "stored" };
     }
@@ -63,7 +67,7 @@ export class TrustStore {
   }
 
   async set(cwd: string, decision: TrustLevel, remember: boolean): Promise<void> {
-    const project = resolve(cwd);
+    const project = canonicalPath(cwd);
     if (!isTrustLevel(decision)) {
       throw new Error(`Invalid trust decision: ${String(decision)}`);
     }
@@ -73,7 +77,7 @@ export class TrustStore {
       return;
     }
 
-    const current = this.readStored();
+    const current = this.readStored() ?? {};
     current.projects ??= {};
     current.projects[project] = decision;
     await mkdir(dirname(this.filePath), { recursive: true });
@@ -85,17 +89,19 @@ export class TrustStore {
     return this.filePath;
   }
 
-  private readStored(): TrustFile {
+  private readStored(): TrustFile | undefined {
     return readStoredFile(this.filePath);
   }
 }
 
 export function resolveProjectResources(
-  _cwd: string,
+  cwd: string,
   trust: TrustDecision | TrustLevel,
 ): ResourceVisibility {
   const decision = typeof trust === "string" ? trust : trust.decision;
-  const visible = decision === "always";
+  const trustedProject =
+    typeof trust === "string" || canonicalPath(cwd) === canonicalPath(trust.cwd);
+  const visible = decision === "always" && trustedProject;
   return {
     settings: visible,
     skills: visible,
@@ -108,37 +114,61 @@ export function trustDecisionValue(trust: TrustDecision | TrustLevel): TrustLeve
   return typeof trust === "string" ? trust : trust.decision;
 }
 
+export function canonicalPath(path: string): string {
+  try {
+    const canonical = realpathSync(path);
+    return process.platform === "darwin" && canonical.startsWith("/private/var/")
+      ? canonical.slice("/private".length)
+      : canonical;
+  } catch {
+    return resolve(path);
+  }
+}
+
+export function isPathInside(root: string, candidate: string): boolean {
+  const base = canonicalPath(root);
+  const target = canonicalPath(candidate);
+  return target === base || target.startsWith(`${base}${sep}`);
+}
+
 function isTrustLevel(value: unknown): value is TrustLevel {
   return value === "ask" || value === "always" || value === "never";
 }
 
-function parseTrustFile(value: string): TrustFile {
+function parseTrustFile(value: string): TrustFile | undefined {
   try {
     const parsed: unknown = JSON.parse(value);
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return {};
+      return undefined;
     }
     const projects = (parsed as { projects?: unknown }).projects;
-    if (projects === null || typeof projects !== "object" || Array.isArray(projects)) {
+    if (projects === undefined) {
       return {};
+    }
+    if (projects === null || typeof projects !== "object" || Array.isArray(projects)) {
+      return undefined;
     }
     const validProjects: Record<string, TrustLevel> = {};
     for (const [cwd, decision] of Object.entries(projects)) {
       if (isTrustLevel(decision)) {
-        validProjects[resolve(cwd)] = decision;
+        validProjects[canonicalPath(cwd)] = decision;
       }
     }
     return { projects: validProjects };
   } catch {
-    return {};
+    return undefined;
   }
 }
 
-// A malformed trust file is treated as empty rather than granting project access.
+// A malformed trust file is treated as invalid rather than granting project access.
 // The sync read keeps get() side-effect free and matches its synchronous contract.
-function readStoredFile(filePath: string): TrustFile {
+function readStoredFile(filePath: string): TrustFile | undefined {
   if (!existsSync(filePath)) {
     return {};
   }
-  return parseTrustFile(readFileSync(filePath, "utf8"));
+  try {
+    return parseTrustFile(readFileSync(filePath, "utf8"));
+  } catch {
+    return undefined;
+  }
 }

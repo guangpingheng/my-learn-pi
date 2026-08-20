@@ -116,6 +116,21 @@ describe("S12 context files", () => {
 
     expect(await new ContextFileLoader().load(project)).toEqual([]);
   });
+
+  it("canonicalizes a symlinked cwd before walking context ancestors", async () => {
+    const root = await temporaryDirectory();
+    const actual = join(root, "actual-project");
+    const linked = join(root, "linked-project");
+    const cwd = join(linked, "nested");
+    await mkdir(join(actual, "nested"), { recursive: true });
+    await writeFile(join(actual, "AGENTS.md"), "actual project instructions");
+    await symlink(actual, linked);
+
+    const files = await new ContextFileLoader().load(cwd);
+
+    expect(files.map((file) => file.path)).toContain(join(actual, "AGENTS.md"));
+    expect(files.every((file) => !file.path.startsWith(`${linked}/`))).toBe(true);
+  });
 });
 
 describe("S12 skills", () => {
@@ -146,6 +161,36 @@ describe("S12 skills", () => {
     expect(expanded.content).toContain("Raw: src/a.ts run tests");
   });
 
+  it("defers reading the current skill body until explicit expansion", async () => {
+    const root = await temporaryDirectory();
+    const path = await createSkill(root, "deferred", "initial body");
+    const registry = new SkillRegistry();
+
+    await registry.discover([{ path: root, source: "global" }], "always");
+    await writeFile(
+      path,
+      "---\nname: deferred\ndescription: deferred body\n---\nupdated body",
+    );
+
+    expect((await registry.expand("deferred")).content).toBe("updated body");
+  });
+
+  it("uses literal replacement values during argument expansion", async () => {
+    const root = await temporaryDirectory();
+    await createSkill(
+      root,
+      "literal-args",
+      "one=$1\ntwo=$2\nthree=$3\nfour=$4\nall=$ARGUMENTS",
+    );
+    const registry = new SkillRegistry();
+    await registry.discover([{ path: root, source: "global" }], "always");
+
+    const args = ["$&", "$`", "$'", '"quoted"'];
+    expect((await registry.expand("literal-args", args)).content).toBe(
+      'one=$&\ntwo=$`\nthree=$\'\nfour="quoted"\nall=$& $` $\' "quoted"\n',
+    );
+  });
+
   it("filters project skills until trust permits them and diagnoses duplicates", async () => {
     const project = await temporaryDirectory();
     const global = await temporaryDirectory();
@@ -173,6 +218,48 @@ describe("S12 skills", () => {
     ]);
   });
 
+  it("does not let trust for project A expose project B skills", async () => {
+    const projectA = await temporaryDirectory();
+    const projectB = await temporaryDirectory();
+    await createSkill(join(projectA, ".pi", "skills"), "project-a", "A body");
+    await createSkill(join(projectB, ".pi", "skills"), "project-b", "B body");
+    const trust = { cwd: projectA, decision: "always" as const };
+    const registry = new SkillRegistry();
+
+    expect(resolveProjectResources(projectA, trust).skills).toBe(true);
+    expect(resolveProjectResources(projectB, trust).skills).toBe(false);
+    expect(await registry.discover([projectPath(projectB)], trust)).toEqual([]);
+    expect(
+      (
+        await registry.discover([projectPath(projectA), projectPath(projectB)], trust)
+      ).map((skill) => skill.name),
+    ).toEqual(["project-a"]);
+    expect(
+      (
+        await registry.discover(
+          [join(projectA, ".pi", "skills"), join(projectB, ".pi", "skills")],
+          trust,
+        )
+      ).map((skill) => skill.name),
+    ).toEqual(["project-a"]);
+  });
+
+  it("rejects project skill roots whose real path escapes the trusted project", async () => {
+    const projectA = await temporaryDirectory();
+    const projectB = await temporaryDirectory();
+    await mkdir(join(projectA, ".pi"), { recursive: true });
+    await createSkill(join(projectB, ".pi", "skills"), "escaped", "B body");
+    const escapedRoot = join(projectA, ".pi", "skills");
+    await symlink(join(projectB, ".pi", "skills"), escapedRoot);
+
+    expect(
+      await new SkillRegistry().discover([{ path: escapedRoot, source: "project" }], {
+        cwd: projectA,
+        decision: "always",
+      }),
+    ).toEqual([]);
+  });
+
   it("rejects unsafe skill names, malformed frontmatter, and symlink escapes", async () => {
     const root = await temporaryDirectory();
     const outside = await temporaryDirectory();
@@ -190,6 +277,19 @@ describe("S12 skills", () => {
     expect(await readFile(join(root, "bad_name", "SKILL.md"), "utf8")).toContain(
       "bad_name",
     );
+  });
+
+  it("rejects non-empty frontmatter lines without a colon", async () => {
+    const root = await temporaryDirectory();
+    await mkdir(join(root, "malformed"), { recursive: true });
+    await writeFile(
+      join(root, "malformed", "SKILL.md"),
+      "---\nname: malformed\ndescription: valid description\nnot valid\n---\nbody",
+    );
+
+    await expect(
+      new SkillRegistry().discover([{ path: root, source: "global" }], "always"),
+    ).rejects.toThrow(/frontmatter line|colon/i);
   });
 
   it("does not recurse through a skill directory symlink", async () => {
@@ -227,9 +327,7 @@ describe("S12 project trust", () => {
     expect(store.get(cwd).decision).toBe("never");
     await mkdir(join(home, ".pi", "agent"), { recursive: true });
     await writeFile(join(home, ".pi", "agent", "trust.json"), "not json");
-    expect(
-      new TrustStore({ homeDir: home, nonInteractive: true }).get(cwd).decision,
-    ).toBe("never");
+    expect(new TrustStore({ homeDir: home }).get(cwd).decision).toBe("never");
     await store.set(cwd, "always", true);
     expect(
       new TrustStore({ homeDir: home, nonInteractive: true }).get(cwd).decision,
@@ -239,5 +337,15 @@ describe("S12 project trust", () => {
     expect(await readFile(join(home, ".pi", "agent", "trust.json"), "utf8")).toContain(
       cwd,
     );
+  });
+
+  it("fails closed when the trust file cannot be read", async () => {
+    const home = await temporaryDirectory();
+    const cwd = join(home, "project");
+    const trustPath = join(home, "trust-directory");
+    await mkdir(cwd);
+    await mkdir(trustPath);
+
+    expect(new TrustStore({ filePath: trustPath }).get(cwd).decision).toBe("never");
   });
 });
