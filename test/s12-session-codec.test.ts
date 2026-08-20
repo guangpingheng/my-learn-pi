@@ -43,6 +43,15 @@ describe("Pi session JSONL codec", () => {
     expect(decodeLine(encoded)).toEqual(message);
   });
 
+  it("round-trips JSON string payloads containing Unicode line separators", () => {
+    const unicodeMessage: SessionEntry = {
+      ...message,
+      message: { role: "user", content: "before\u2028middle\u2029after", timestamp: 1 },
+    };
+
+    expect(decodeLine(encodeEntry(unicodeMessage))).toEqual(unicodeMessage);
+  });
+
   it("rejects embedded LF, CR, and Unicode separator framing", () => {
     for (const separator of ["\n", "\r", "\u2028", "\u2029"]) {
       expect(() => decodeLine(`${JSON.stringify(message)}${separator}`)).toThrow(
@@ -88,6 +97,16 @@ describe("Pi session JSONL codec", () => {
     expect(migrateSession(document).invalidTail).toEqual([incomplete]);
   });
 
+  it("rejects a complete malformed final record instead of treating it as tail", async () => {
+    const first = JSON.stringify(header);
+    const malformed = '{"type":"message",}';
+
+    await expect(readSession(chunks(`${first}\n${malformed}`))).rejects.toMatchObject({
+      line: 2,
+      validPrefix: { header, entries: [] },
+    });
+  });
+
   it("rejects malformed middle lines while retaining the valid prefix on the error", async () => {
     const first = JSON.stringify(header);
     const valid = JSON.stringify(message);
@@ -98,6 +117,19 @@ describe("Pi session JSONL codec", () => {
     ).rejects.toMatchObject({
       line: 3,
       validPrefix: { header, entries: [message] },
+    });
+  });
+
+  it("reports framing failures with line number and valid prefix", async () => {
+    const first = JSON.stringify(header);
+    const valid = JSON.stringify(message);
+
+    await expect(
+      readSession(chunks(`${first}\n${valid}\n${valid}\u2028`)),
+    ).rejects.toMatchObject({
+      line: 3,
+      validPrefix: { header, entries: [message] },
+      message: expect.stringMatching(/LF|framing/i),
     });
   });
 
@@ -177,7 +209,9 @@ describe("Pi session JSONL codec", () => {
     });
 
     expect(result.document.entries).toEqual([message]);
-    expect(result.diagnostics).toEqual(["ignored invalid v2 entry"]);
+    expect(result.diagnostics).toEqual([
+      'ignored invalid v2 entry at index 1: type "future_entry"',
+    ]);
   });
 
   it("formats tree metadata and migration notes without exposing entry payloads", () => {

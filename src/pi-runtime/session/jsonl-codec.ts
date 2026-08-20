@@ -40,7 +40,14 @@ export function encodeEntry(entry: SessionEntry): string {
 }
 
 export function decodeLine(line: string): SessionEntry {
-  assertSingleRecord(line);
+  try {
+    assertSingleRecord(line);
+  } catch (error) {
+    throw new SessionCodecError(
+      error instanceof Error ? error.message : "Invalid LF framing",
+      1,
+    );
+  }
   let value: unknown;
   try {
     value = JSON.parse(line) as unknown;
@@ -59,7 +66,6 @@ export async function readSession(
   let document: SessionDocument | undefined;
 
   for await (const chunk of input) {
-    assertFraming(chunk);
     buffer += chunk;
     let separator = buffer.indexOf("\n");
     while (separator !== -1) {
@@ -75,7 +81,7 @@ export async function readSession(
     try {
       document = parseCompleteLine(buffer, lineNumber + 1, document);
     } catch (error) {
-      if (isIncompleteJsonError(error)) {
+      if (isIncompleteJsonError(buffer, error)) {
         if (!document) {
           throw error;
         }
@@ -96,6 +102,16 @@ function parseCompleteLine(
   lineNumber: number,
   document: SessionDocument | undefined,
 ): SessionDocument {
+  try {
+    assertSingleRecord(line);
+  } catch (error) {
+    throw malformedLine(
+      lineNumber,
+      document,
+      error instanceof Error ? error.message : "Invalid LF framing",
+    );
+  }
+
   if (line.length === 0) {
     throw malformedLine(lineNumber, document, "empty session record");
   }
@@ -135,15 +151,77 @@ function parseV1Entry(value: unknown): unknown {
 }
 
 function assertSingleRecord(line: string): void {
-  if (/[\n\r\u2028\u2029]/u.test(line)) {
-    throw new TypeError("Expected a single LF-delimited record");
+  let inString = false;
+  let escaped = false;
+  for (const character of line) {
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (character === "\\") {
+        escaped = true;
+      } else if (character === '"') {
+        inString = false;
+      } else if (character === "\n" || character === "\r") {
+        throw new TypeError("Expected a single LF-delimited record");
+      }
+      continue;
+    }
+    if (character === '"') {
+      inString = true;
+    } else if (/[\n\r\u2028\u2029]/u.test(character)) {
+      throw new TypeError("Expected a single LF-delimited record");
+    }
   }
 }
 
-function assertFraming(chunk: string): void {
-  if (/[\r\u2028\u2029]/u.test(chunk)) {
-    throw new TypeError("Session framing must use LF only");
+function isIncompleteJsonError(line: string, error: unknown): boolean {
+  const syntaxError =
+    error instanceof SessionCodecError && error.cause instanceof SyntaxError
+      ? error.cause
+      : error instanceof SyntaxError
+        ? error
+        : undefined;
+  if (!syntaxError) return false;
+  if (/unexpected end/iu.test(syntaxError.message)) return true;
+  const position = /position (\d+)/u.exec(syntaxError.message)?.[1];
+  return (
+    position !== undefined &&
+    Number(position) >= line.length &&
+    hasUnclosedJsonStructure(line)
+  );
+}
+
+function hasUnclosedJsonStructure(line: string): boolean {
+  const stack: string[] = [];
+  let inString = false;
+  let escaped = false;
+
+  for (const character of line) {
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (character === "\\") {
+        escaped = true;
+      } else if (character === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (character === '"') {
+      inString = true;
+    } else if (character === "{" || character === "[") {
+      stack.push(character);
+    } else if (character === "}" || character === "]") {
+      const opening = stack.pop();
+      if (
+        (character === "}" && opening !== "{") ||
+        (character === "]" && opening !== "[")
+      ) {
+        return false;
+      }
+    }
   }
+  return inString || stack.length > 0;
 }
 
 function assertKnownEntry(value: unknown): asserts value is SessionEntry {
@@ -183,13 +261,6 @@ function isLegacySessionEntry(value: unknown): value is LegacySessionMessageEntr
     isAgentMessage(value.message) &&
     !Object.hasOwn(value, "id") &&
     !Object.hasOwn(value, "parentId")
-  );
-}
-
-function isIncompleteJsonError(error: unknown): boolean {
-  return (
-    error instanceof SyntaxError ||
-    (error instanceof SessionCodecError && error.cause instanceof SyntaxError)
   );
 }
 

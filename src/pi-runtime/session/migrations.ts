@@ -29,8 +29,8 @@ export function migrateSession(document: SessionDocument): MigrationResult {
     version = 2;
   }
   if (version === 2) {
-    entries = entries.flatMap((entry) => {
-      const migrated = migrateV2Entry(entry, diagnostics);
+    entries = entries.flatMap((entry, index) => {
+      const migrated = migrateV2Entry(entry, index, diagnostics);
       return migrated === undefined ? [] : [migrated];
     });
     version = 3;
@@ -90,7 +90,9 @@ function migrateV1Entries(
       return [migrated];
     }
     if (!isSessionEntry(entry)) {
-      diagnostics.push(`ignored invalid v1 entry at index ${index}`);
+      diagnostics.push(
+        `ignored invalid v1 entry at index ${index}: ${describeDiscriminator(entry)}`,
+      );
       return [];
     }
     const id = `v1-entry-${index + 1}`;
@@ -102,10 +104,13 @@ function migrateV1Entries(
 
 function migrateV2Entry(
   entry: SessionDocumentEntry,
+  index: number,
   diagnostics: string[],
 ): SessionDocumentEntry | undefined {
   if (!isSessionEntry(entry)) {
-    diagnostics.push("ignored invalid v2 entry");
+    diagnostics.push(
+      `ignored invalid v2 entry at index ${index}: ${describeDiscriminator(entry)}`,
+    );
     return undefined;
   }
   if (entry.type !== "message" || entry.message.role !== "custom") {
@@ -129,4 +134,15 @@ function isLegacyEntry(
   entry: SessionDocumentEntry,
 ): entry is LegacySessionMessageEntry {
   return !Object.hasOwn(entry, "id") && entry.type === "message";
+}
+
+function describeDiscriminator(value: unknown): string {
+  if (isRecord(value) && typeof value.type === "string") {
+    return `type "${value.type}"`;
+  }
+  return "missing type discriminator";
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
