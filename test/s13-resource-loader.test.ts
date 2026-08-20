@@ -440,8 +440,18 @@ describe("S13 ResourceLoader", () => {
     await writeResource(globalRoot, "themes/empty.json", '{"name":"","colors":{}}');
     await writeResource(
       globalRoot,
+      "themes/whitespace.json",
+      '{"name":"   ","colors":{"text":"white"}}',
+    );
+    await writeResource(
+      globalRoot,
       "keybindings/empty.json",
       '{"name":"empty","bindings":{"":"command","ctrl-y":" "}}',
+    );
+    await writeResource(
+      globalRoot,
+      "keybindings/whitespace.json",
+      '{"name":"   ","bindings":{"ctrl-y":"command"}}',
     );
 
     const index = await new ResourceLoader().discover(
@@ -449,6 +459,9 @@ describe("S13 ResourceLoader", () => {
     );
 
     expect(index.themes.map((theme) => theme.name)).toEqual(["valid"]);
+    expect(index.keybindings.map((keybinding) => keybinding.name)).toEqual([
+      "conflict",
+    ]);
     expect(index.diagnostics).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ type: "invalid", resource: "themes" }),
@@ -457,6 +470,7 @@ describe("S13 ResourceLoader", () => {
           resource: "keybindings",
           key: "ctrl-x",
         }),
+        expect.objectContaining({ type: "invalid", resource: "keybindings" }),
         expect.objectContaining({ type: "invalid", resource: "keybindings" }),
       ]),
     );

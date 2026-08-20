@@ -242,7 +242,11 @@ function parseKeybindings(
   path: string,
   contentHash: string,
 ): KeybindingDescriptor {
-  if (!isRecord(value) || typeof value.name !== "string")
+  if (
+    !isRecord(value) ||
+    typeof value.name !== "string" ||
+    value.name.trim().length === 0
+  )
     throw new Error(`Invalid keybinding schema: ${path}`);
   const raw = value.bindings;
   const bindings: Record<string, string> = {};

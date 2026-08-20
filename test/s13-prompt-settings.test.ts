@@ -196,6 +196,42 @@ describe("S13 package manifests", () => {
       }),
     ).toThrow(/path/i);
   });
+
+  it.each([
+    "0.0.0",
+    "1.2.3-alpha",
+    "1.2.3-alpha.1",
+    "1.2.3+build.7",
+    "1.2.3-alpha.1+build.7",
+  ])("accepts valid SemVer %s", (version) => {
+    expect(
+      PackageManifest.parse({
+        name: "valid-package",
+        version,
+        pi: { prompts: ["./prompts"] },
+      }).version,
+    ).toBe(version);
+  });
+
+  it.each([
+    "01.0.0",
+    "1.02.0",
+    "1.0.03",
+    "1.0.0-01",
+    "1.0.0-alpha..1",
+    "1.0.0-",
+    "1.0.0+",
+    "1.0",
+    "1.0.0.1",
+  ])("rejects malformed SemVer %s", (version) => {
+    expect(() =>
+      PackageManifest.parse({
+        name: "valid-package",
+        version,
+        pi: { prompts: ["./prompts"] },
+      }),
+    ).toThrow(/version/i);
+  });
 });
 
 describe("S13 prompt omission", () => {

@@ -2,7 +2,7 @@ import { isAbsolute, normalize } from "node:path";
 
 const packageNamePattern = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/u;
 const packageVersionPattern =
-  /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u;
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/u;
 
 export interface PiPackageResources {
   extensions: string[];
@@ -32,7 +32,7 @@ export class PackageManifest {
     if (
       typeof version !== "string" ||
       version.trim() !== version ||
-      !packageVersionPattern.test(version)
+      !isStrictSemVer(version)
     ) {
       throw new Error("Pi package manifest version is required");
     }
@@ -56,6 +56,14 @@ export class PackageManifest {
       pi: resources,
     };
   }
+}
+
+function isStrictSemVer(value: string): boolean {
+  const match = packageVersionPattern.exec(value);
+  if (match === null) return false;
+  const prerelease = match[4];
+  if (prerelease === undefined) return true;
+  return prerelease.split(".").every((identifier) => !/^0\d+$/u.test(identifier));
 }
 
 export function parsePackageManifest(value: unknown): PiPackageManifest {
