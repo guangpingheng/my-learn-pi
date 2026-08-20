@@ -29,6 +29,7 @@ export interface SkillDescriptor {
 
 export interface SkillRegistryOptions {
   cwd?: string;
+  isolateErrors?: boolean;
 }
 
 export interface ExpandedSkill {
@@ -48,6 +49,11 @@ export type SkillDiagnostic =
     }
   | {
       type: "trust";
+      path: string;
+      message: string;
+    }
+  | {
+      type: "invalid";
       path: string;
       message: string;
     };
@@ -72,9 +78,11 @@ export class SkillRegistry {
   readonly diagnostics: SkillDiagnostic[] = [];
   private readonly descriptors = new Map<string, SkillDescriptor>();
   private readonly cwd?: string;
+  private readonly isolateErrors: boolean;
 
   constructor(options: SkillRegistryOptions = {}) {
     this.cwd = options.cwd === undefined ? undefined : resolve(options.cwd);
+    this.isolateErrors = options.isolateErrors ?? false;
   }
 
   async discover(
@@ -115,15 +123,24 @@ export class SkillRegistry {
       }
       const files = await findSkillFiles(searchPath.path);
       for (const path of files) {
-        const frontmatter = await readSkillMetadata(path);
-        candidates.push({
-          name: frontmatter.name,
-          description: frontmatter.description,
-          path,
-          source: searchPath.source,
-          trust: searchPath.source === "project" ? "trusted" : "trusted",
-          contentHash: frontmatter.contentHash,
-        });
+        try {
+          const frontmatter = await readSkillMetadata(path);
+          candidates.push({
+            name: frontmatter.name,
+            description: frontmatter.description,
+            path,
+            source: searchPath.source,
+            trust: searchPath.source === "project" ? "trusted" : "trusted",
+            contentHash: frontmatter.contentHash,
+          });
+        } catch (error: unknown) {
+          if (!this.isolateErrors) throw error;
+          this.diagnostics.push({
+            type: "invalid",
+            path,
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
     }
 

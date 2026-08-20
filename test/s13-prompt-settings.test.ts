@@ -119,8 +119,26 @@ describe("S13 settings", () => {
     const path = join(root, "settings.json");
     await writeFile(path, "[]");
 
-    expect(() => new SettingsStore({ globalPath: path }).resolve(root, {})).toThrow(
-      /settings/i,
+    const store = new SettingsStore({ globalPath: path });
+    expect(store.resolve(root, {})).toEqual({});
+    expect(store.diagnostics).toEqual([
+      expect.objectContaining({ source: "global", path }),
+    ]);
+  });
+
+  it("does not let project A trust authorize project B settings", async () => {
+    const projectA = await temporaryDirectory();
+    const projectB = await temporaryDirectory();
+    const projectPath = join(projectB, "settings.json");
+    await writeFile(projectPath, '{"model":"project-b"}');
+
+    const store = new SettingsStore({
+      globalPath: join(projectA, "global.json"),
+      projectPath,
+    });
+
+    expect(store.resolve(projectB, {}, { cwd: projectA, decision: "always" })).toEqual(
+      {},
     );
   });
 });
@@ -153,5 +171,45 @@ describe("S13 package manifests", () => {
     expect(() => PackageManifest.parse({ name: "missing-version" })).toThrow(
       /version/i,
     );
+    expect(() =>
+      PackageManifest.parse({
+        name: "bad package",
+        version: "1.0.0",
+        pi: { prompts: ["./prompts"] },
+      }),
+    ).toThrow(/name/i);
+    expect(() =>
+      PackageManifest.parse({
+        name: "valid-package",
+        version: "1.0",
+        pi: { prompts: ["./prompts"] },
+      }),
+    ).toThrow(/version/i);
+    expect(() =>
+      PackageManifest.parse({ name: "valid-package", version: "1.0.0", pi: {} }),
+    ).toThrow(/entrypoint|resource/i);
+    expect(() =>
+      PackageManifest.parse({
+        name: "valid-package",
+        version: "1.0.0",
+        pi: { prompts: [" "] },
+      }),
+    ).toThrow(/path/i);
+  });
+});
+
+describe("S13 prompt omission", () => {
+  it("expands omitted positional arguments to empty text", async () => {
+    const root = await temporaryDirectory();
+    await writeFile(
+      join(root, "omitted.md"),
+      "---\nname: omitted\ndescription: omission\n---\nfirst=$1 second=$2",
+    );
+    const registry = new PromptRegistry();
+    await registry.discover([{ path: root, source: "global" }], "always");
+
+    await expect(registry.expand("omitted", ["one"])).resolves.toMatchObject({
+      content: "first=one second=",
+    });
   });
 });

@@ -1,0 +1,9 @@
+{
+  "name": "unsafe package",
+  "version": "1.0",
+  "pi": {
+    "prompts": [
+      "../outside"
+    ]
+  }
+}

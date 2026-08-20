@@ -269,7 +269,11 @@ function expandArguments(
       );
     }
   }
-  for (let index = values.length; index >= 1; index -= 1) {
+  const referencedPositions = [...content.matchAll(/\$(\d+)\b/gu)].map((match) =>
+    Number(match[1]),
+  );
+  const maxPosition = Math.max(values.length, ...referencedPositions, 0);
+  for (let index = maxPosition; index >= 1; index -= 1) {
     expanded = expanded.replace(
       new RegExp(`\\$${index}\\b`, "gu"),
       () => values[index - 1] ?? "",

@@ -1,0 +1,9 @@
+{
+  "name": "fixture-package",
+  "version": "1.0.0",
+  "pi": {
+    "prompts": [
+      "./prompts"
+    ]
+  }
+}

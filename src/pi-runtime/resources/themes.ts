@@ -212,7 +212,13 @@ function parseTheme(
   path: string,
   contentHash: string,
 ): ThemeDescriptor {
-  if (!isRecord(value) || typeof value.name !== "string" || !isRecord(value.colors)) {
+  if (
+    !isRecord(value) ||
+    typeof value.name !== "string" ||
+    value.name.trim().length === 0 ||
+    !isRecord(value.colors) ||
+    Object.keys(value.colors).length === 0
+  ) {
     throw new Error(`Invalid theme schema: ${path}`);
   }
   const colors: Record<string, string> = {};
@@ -243,7 +249,11 @@ function parseKeybindings(
   const conflicts: string[] = [];
   if (isRecord(raw)) {
     for (const [key, command] of Object.entries(raw)) {
-      if (typeof command !== "string" || command.length === 0)
+      if (
+        key.trim().length === 0 ||
+        typeof command !== "string" ||
+        command.trim().length === 0
+      )
         throw new Error(`Invalid keybinding ${key}: ${path}`);
       bindings[key] = command;
     }
@@ -252,7 +262,9 @@ function parseKeybindings(
       if (
         !isRecord(item) ||
         typeof item.key !== "string" ||
-        typeof item.command !== "string"
+        item.key.trim().length === 0 ||
+        typeof item.command !== "string" ||
+        item.command.trim().length === 0
       ) {
         throw new Error(`Invalid keybinding entry: ${path}`);
       }

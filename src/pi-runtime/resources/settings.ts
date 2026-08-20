@@ -3,7 +3,6 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
 import {
-  canonicalPath,
   isPathInside,
   trustAppliesToCwd,
   trustDecisionValue,
@@ -25,7 +24,14 @@ export interface SettingsStoreOptions {
   trust?: TrustDecision | TrustLevel;
 }
 
+export interface SettingsDiagnostic {
+  source: "global" | "project" | "cli";
+  path: string;
+  message: string;
+}
+
 export class SettingsStore {
+  readonly diagnostics: SettingsDiagnostic[] = [];
   private readonly globalPath: string;
   private readonly projectPath?: string;
   private readonly defaults: AppSettings;
@@ -48,20 +54,43 @@ export class SettingsStore {
     cli: AppSettings,
     trust: TrustDecision | TrustLevel = this.trust ?? "never",
   ): AppSettings {
-    assertSettings(cli, "CLI settings");
-    const result = mergeSettings({}, this.defaults, readSettings(this.globalPath));
+    this.diagnostics.length = 0;
+    const result = mergeSettings(
+      {},
+      this.defaults,
+      this.readLayer(this.globalPath, "global"),
+    );
     const projectPath = this.projectPath ?? join(resolve(cwd), ".pi", "settings.json");
     if (
       trustDecisionValue(trust) === "always" &&
-      trustAppliesToCwd(
-        cwd,
-        typeof trust === "string" ? trust : { ...trust, cwd: canonicalPath(cwd) },
-      ) &&
+      trustAppliesToCwd(cwd, trust) &&
       isPathInside(cwd, projectPath)
     ) {
-      mergeSettings(result, readSettings(projectPath));
+      mergeSettings(result, this.readLayer(projectPath, "project"));
     }
-    return mergeSettings(result, cli);
+    if (isRecord(cli) && isJsonValue(cli)) {
+      mergeSettings(result, cli);
+    } else {
+      this.diagnostics.push({
+        source: "cli",
+        path: "<cli>",
+        message: "CLI settings must be a JSON object",
+      });
+    }
+    return result;
+  }
+
+  private readLayer(path: string, source: "global" | "project"): AppSettings {
+    try {
+      return readSettings(path);
+    } catch (error: unknown) {
+      this.diagnostics.push({
+        source,
+        path,
+        message: error instanceof Error ? error.message : String(error),
+      });
+      return {};
+    }
   }
 }
 

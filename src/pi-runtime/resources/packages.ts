@@ -1,5 +1,9 @@
 import { isAbsolute, normalize } from "node:path";
 
+const packageNamePattern = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/u;
+const packageVersionPattern =
+  /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u;
+
 export interface PiPackageResources {
   extensions: string[];
   skills: string[];
@@ -18,26 +22,38 @@ export class PackageManifest {
     if (!isRecord(value)) throw new Error("Pi package manifest must be an object");
     const name = value.name;
     const version = value.version;
-    if (typeof name !== "string" || name.length === 0) {
+    if (
+      typeof name !== "string" ||
+      name.trim() !== name ||
+      !packageNamePattern.test(name)
+    ) {
       throw new Error("Pi package manifest name is required");
     }
-    if (typeof version !== "string" || version.length === 0) {
+    if (
+      typeof version !== "string" ||
+      version.trim() !== version ||
+      !packageVersionPattern.test(version)
+    ) {
       throw new Error("Pi package manifest version is required");
     }
     const rawPi = value.pi;
-    if (rawPi !== undefined && !isRecord(rawPi)) {
-      throw new Error("Pi package manifest pi field must be an object");
+    if (!isRecord(rawPi)) {
+      throw new Error("Pi package manifest pi entrypoints are required");
     }
-    const pi = rawPi ?? {};
+    const pi = rawPi;
+    const resources = {
+      extensions: parsePaths(pi.extensions, "extensions"),
+      skills: parsePaths(pi.skills, "skills"),
+      prompts: parsePaths(pi.prompts, "prompts"),
+      themes: parsePaths(pi.themes, "themes"),
+    };
+    if (Object.values(resources).every((paths) => paths.length === 0)) {
+      throw new Error("Pi package manifest must declare an entrypoint");
+    }
     return {
       name,
       version,
-      pi: {
-        extensions: parsePaths(pi.extensions, "extensions"),
-        skills: parsePaths(pi.skills, "skills"),
-        prompts: parsePaths(pi.prompts, "prompts"),
-        themes: parsePaths(pi.themes, "themes"),
-      },
+      pi: resources,
     };
   }
 }
@@ -60,7 +76,13 @@ function parsePaths(value: unknown, field: string): string[] {
 }
 
 function isSafeRelativePath(path: string): boolean {
-  if (path.length === 0 || path.includes("\0") || isAbsolute(path)) return false;
+  if (
+    path.length === 0 ||
+    path.trim() !== path ||
+    path.includes("\0") ||
+    isAbsolute(path)
+  )
+    return false;
   if (path.split(/[\\/]/u).some((segment) => segment === "..")) return false;
   const normalized = normalize(path);
   return normalized !== ".." && !normalized.startsWith("../") && normalized !== ".";

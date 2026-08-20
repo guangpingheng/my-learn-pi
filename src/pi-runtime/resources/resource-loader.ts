@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { lstat, readdir, readFile } from "node:fs/promises";
+import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { resolve, join, basename } from "node:path";
+import { dirname, resolve, join, basename } from "node:path";
 
 import { SkillRegistry, type SkillDescriptor, type SkillSearchPath } from "./skills.js";
 import {
@@ -28,6 +28,7 @@ import {
   canonicalPath,
   isPathInside,
   trustDecisionValue,
+  trustAppliesToCwd,
   type TrustDecision,
   type TrustLevel,
 } from "./trust.js";
@@ -64,6 +65,14 @@ export interface PackageDescriptor {
 }
 
 export type ResourceSource = "global" | "user" | "project" | "package" | "cli";
+
+const sourcePriority: Record<ResourceSource, number> = {
+  global: 10,
+  user: 20,
+  package: 30,
+  project: 40,
+  cli: 50,
+};
 
 export interface ResourceDiagnostic {
   type: "duplicate" | "trust" | "invalid" | "conflict";
@@ -134,14 +143,14 @@ export class ResourceLoader {
 
     if (!resolved.disabled?.packages) {
       index.packages = await discoverPackages(
-        await resolvePackageRoots(resolved, diagnostics),
+        await resolvePackageRoots(resolved, trust, diagnostics),
         trust,
         diagnostics,
       );
-      await addPackageResources(paths, index.packages);
+      await addPackageResources(paths, index.packages, diagnostics);
     }
     if (!resolved.disabled?.skills) {
-      const registry = new SkillRegistry({ cwd });
+      const registry = new SkillRegistry({ cwd, isolateErrors: true });
       try {
         index.skills = await registry.discover(paths.skills, trust);
       } catch (error: unknown) {
@@ -178,6 +187,14 @@ export class ResourceLoader {
           await readCliSettings(paths.cliSettings, resolved.cliSettings, diagnostics),
           trust,
         );
+        diagnostics.push(
+          ...settingsStore.diagnostics.map((diagnostic) => ({
+            type: "invalid" as const,
+            resource: "settings" as const,
+            path: diagnostic.path,
+            message: `${diagnostic.source}: ${diagnostic.message}`,
+          })),
+        );
       } catch (error: unknown) {
         addInvalid(diagnostics, "settings", error);
       }
@@ -197,12 +214,14 @@ export class ResourceLoader {
     this.activeResources = [];
     this.current = undefined;
     const results = await Promise.allSettled(
-      resources.map((resource) => resource.close()),
+      resources.map((resource) => Promise.resolve().then(() => resource.close())),
     );
-    const rejected = results.find(
-      (result): result is PromiseRejectedResult => result.status === "rejected",
-    );
-    if (rejected !== undefined) throw rejected.reason;
+    const failures = results
+      .filter((result): result is PromiseRejectedResult => result.status === "rejected")
+      .map((result) => result.reason);
+    if (failures.length > 0) {
+      throw new AggregateError(failures, "Resource cleanup failed");
+    }
   }
 
   getIndex(): ResourceIndex | undefined {
@@ -327,7 +346,9 @@ async function discoverExtensions(
   }
   candidates.sort(
     (left, right) =>
-      left.name.localeCompare(right.name) || right.source.localeCompare(left.source),
+      left.name.localeCompare(right.name) ||
+      sourcePriority[right.source] - sourcePriority[left.source] ||
+      left.path.localeCompare(right.path),
   );
   return uniqueByName(candidates, "extensions", diagnostics);
 }
@@ -341,7 +362,10 @@ async function discoverPackages(
   const trustValue = trustDecisionValue(trust);
   const trustRoot = typeof trust === "string" ? undefined : canonicalPath(trust.cwd);
   for (const root of roots) {
-    const packageRoot = resolve(root);
+    const manifestPath = root.endsWith("package.json")
+      ? resolve(root)
+      : join(resolve(root), "package.json");
+    const packageRoot = dirname(manifestPath);
     if (
       trustValue !== "always" ||
       trustRoot === undefined ||
@@ -355,9 +379,6 @@ async function discoverPackages(
       });
       continue;
     }
-    const manifestPath = packageRoot.endsWith("package.json")
-      ? packageRoot
-      : join(packageRoot, "package.json");
     try {
       const content = await readFile(manifestPath, "utf8");
       const manifest = PackageManifest.parse(JSON.parse(content) as unknown);
@@ -379,9 +400,23 @@ async function discoverPackages(
 
 async function resolvePackageRoots(
   options: ResourceLoaderOptions,
+  trust: TrustDecision | TrustLevel,
   diagnostics: ResourceDiagnostic[],
 ): Promise<string[]> {
   const roots = [...(options.packageRoots ?? [])].map((path) => resolve(path));
+  if (
+    (options.packageSources?.length ?? 0) > 0 &&
+    (trustDecisionValue(trust) !== "always" ||
+      typeof trust === "string" ||
+      !trustAppliesToCwd(options.cwd ?? process.cwd(), trust))
+  ) {
+    diagnostics.push({
+      type: "trust",
+      resource: "packages",
+      message: "Package sources require a scoped always trust decision",
+    });
+    return roots;
+  }
   for (const source of options.packageSources ?? []) {
     if (options.installer === undefined) {
       diagnostics.push({
@@ -403,6 +438,7 @@ async function resolvePackageRoots(
 async function addPackageResources(
   paths: SearchPaths,
   packages: PackageDescriptor[],
+  diagnostics: ResourceDiagnostic[],
 ): Promise<void> {
   for (const resource of packages) {
     const add = (
@@ -417,15 +453,47 @@ async function addPackageResources(
       if (kind === "themes") paths.themes.push({ path, source: "package" });
       if (kind === "extensions") paths.extensions.push({ path, source: "package" });
     };
-    for (const path of resource.manifest.pi.skills)
-      add("skills", resolve(resource.path, path));
-    for (const path of resource.manifest.pi.prompts)
-      add("prompts", resolve(resource.path, path));
-    for (const path of resource.manifest.pi.themes)
-      add("themes", resolve(resource.path, path));
-    for (const path of resource.manifest.pi.extensions)
-      add("extensions", resolve(resource.path, path));
+    for (const path of resource.manifest.pi.skills) {
+      const safePath = await packageResourcePath(resource.path, path, diagnostics);
+      if (safePath !== undefined) add("skills", safePath);
+    }
+    for (const path of resource.manifest.pi.prompts) {
+      const safePath = await packageResourcePath(resource.path, path, diagnostics);
+      if (safePath !== undefined) add("prompts", safePath);
+    }
+    for (const path of resource.manifest.pi.themes) {
+      const safePath = await packageResourcePath(resource.path, path, diagnostics);
+      if (safePath !== undefined) add("themes", safePath);
+    }
+    for (const path of resource.manifest.pi.extensions) {
+      const safePath = await packageResourcePath(resource.path, path, diagnostics);
+      if (safePath !== undefined) add("extensions", safePath);
+    }
   }
+}
+
+async function packageResourcePath(
+  packageRoot: string,
+  relativePath: string,
+  diagnostics: ResourceDiagnostic[],
+): Promise<string | undefined> {
+  const root = await realpath(packageRoot).catch(() => undefined);
+  const candidate = resolve(packageRoot, relativePath);
+  const resolvedCandidate = await realpath(candidate).catch(() => undefined);
+  if (
+    root === undefined ||
+    resolvedCandidate === undefined ||
+    !isPathInside(root, resolvedCandidate)
+  ) {
+    diagnostics.push({
+      type: "invalid",
+      resource: "packages",
+      path: candidate,
+      message: "Package resource path escapes or is missing from its package root",
+    });
+    return undefined;
+  }
+  return resolvedCandidate;
 }
 
 async function readCliSettings(
