@@ -182,16 +182,16 @@ function isIncompleteJsonError(line: string, error: unknown): boolean {
         ? error
         : undefined;
   if (!syntaxError) return false;
+  if (!hasUnclosedJsonStructure(line)) return false;
   if (/unexpected end/iu.test(syntaxError.message)) return true;
   const position = /position (\d+)/u.exec(syntaxError.message)?.[1];
-  return (
-    position !== undefined &&
-    Number(position) >= line.length &&
-    hasUnclosedJsonStructure(line)
-  );
+  return position !== undefined && Number(position) >= line.length;
 }
 
 function hasUnclosedJsonStructure(line: string): boolean {
+  const first = line.trimStart()[0];
+  if (first !== "{" && first !== "[" && first !== '"') return false;
+
   const stack: string[] = [];
   let inString = false;
   let escaped = false;

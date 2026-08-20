@@ -97,6 +97,30 @@ describe("Pi session JSONL codec", () => {
     expect(migrateSession(document).invalidTail).toEqual([incomplete]);
   });
 
+  it.each(["tru", "fal", "nul"])(
+    "rejects primitive fragment %s instead of treating it as an incomplete tail",
+    async (fragment) => {
+      await expect(
+        readSession(chunks(`${JSON.stringify(header)}\n${fragment}`)),
+      ).rejects.toMatchObject({
+        line: 2,
+        validPrefix: { header, entries: [] },
+      });
+    },
+  );
+
+  it.each([
+    ['{"type":"message"', "object"],
+    ["[1,", "array"],
+    ['"unfinished', "string"],
+  ])("preserves an incomplete %s record as invalidTail", async (fragment) => {
+    const document = await readSession(
+      chunks(`${JSON.stringify(header)}\n${fragment}`),
+    );
+
+    expect(document.invalidTail).toEqual([fragment]);
+  });
+
   it("rejects a complete malformed final record instead of treating it as tail", async () => {
     const first = JSON.stringify(header);
     const malformed = '{"type":"message",}';
