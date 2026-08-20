@@ -314,6 +314,30 @@ describe("S12 skills", () => {
     ).toEqual([]);
   });
 
+  it("classifies an external symlink into the project as project-scoped", async () => {
+    const project = await temporaryDirectory();
+    const external = await temporaryDirectory();
+    const global = await temporaryDirectory();
+    const projectSkills = join(project, ".pi", "skills");
+    await createSkill(projectSkills, "linked-project", "project body");
+    await createSkill(global, "legitimate-global", "global body");
+    const externalPath = join(external, "project-link");
+    await symlink(projectSkills, externalPath);
+
+    const registry = new SkillRegistry();
+    expect(
+      await registry.discover([externalPath], { cwd: project, decision: "never" }),
+    ).toEqual([]);
+    expect(
+      (
+        await registry.discover([{ path: global, source: "global" }], {
+          cwd: project,
+          decision: "never",
+        })
+      ).map((skill) => skill.name),
+    ).toEqual(["legitimate-global"]);
+  });
+
   it("rejects unsafe skill names, malformed frontmatter, and symlink escapes", async () => {
     const root = await temporaryDirectory();
     const outside = await temporaryDirectory();

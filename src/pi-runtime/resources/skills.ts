@@ -181,7 +181,9 @@ function normalizeSearchPath(
     return { path: resolve(input.path), source: input.source };
   }
   const path = resolve(input);
-  const isProject = trustCwd !== undefined && isLexicallyInside(trustCwd, path);
+  const isProject =
+    trustCwd !== undefined &&
+    (isLexicallyInside(trustCwd, path) || isPathInside(trustCwd, path));
   return { path, source: isProject ? "project" : "global" };
 }
 
