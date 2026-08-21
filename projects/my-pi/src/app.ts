@@ -1,5 +1,5 @@
 import type { ModelProvider, ModelRequest } from "../../../src/llm/provider.js";
-import type { ModelStreamEvent } from "../../../src/protocol/events.js";
+import type { ModelStreamEvent, StreamEvent } from "../../../src/protocol/events.js";
 import type { ToolDefinition } from "../../../src/protocol/messages.js";
 import {
   ExtensionHostBlockedError,
@@ -25,6 +25,8 @@ import type {
 import { resolveConfig, type AppConfig, type ProjectConfig } from "./config/config.js";
 import { SessionManager, type SessionHandle } from "./session/session-manager.js";
 import type { ApplicationEvent } from "./tui/events.js";
+import { ResiliencePolicy, type ResiliencePolicyOptions } from "./resilience/policy.js";
+import { OperationTimeoutError } from "./resilience/errors.js";
 import {
   ApprovalPolicy as FinalApprovalPolicy,
   type ApprovalPrompter,
@@ -146,6 +148,18 @@ export function createApp(options: CreateAppOptions): MyPiApp {
         prompter: options.approvalPrompter ?? new TerminalPrompter(),
       }),
     extensionHostFactory: options.extensionHostFactory ?? runtimeExtensionHostFactory,
+    policyFactory: runtimeHost
+      ? () =>
+          new IncrementalExtensionPolicy({
+            limits: {
+              turn: options.config.maxTurns,
+              request: options.config.maxTurns,
+              tool: options.config.maxToolCalls,
+              repair: options.config.repairBudget,
+            },
+            timeoutMs: options.config.requestTimeoutMs,
+          })
+      : undefined,
     eventSinkFactory: options.eventSinkFactory,
     uiEventSinkFactory: options.uiEventSinkFactory,
     snapshotStore:
@@ -214,7 +228,11 @@ class LegacyRuntimeExtensionHost implements ExtensionHost {
   public constructor(private readonly runtime: RuntimeExtensionHost) {}
 
   public async emit(event: Parameters<ExtensionHost["emit"]>[0]): Promise<void> {
-    await this.runtime.emit(event);
+    const decision = await this.runtime.emit(event);
+    if (decision.action === "block")
+      throw new ExtensionHostBlockedError(decision.reason);
+    if (decision.action === "cancel")
+      throw new ExtensionHostCancelledError(decision.reason);
   }
 
   public close(reason: string): Promise<void> {
@@ -250,16 +268,75 @@ class ExtensionModelProvider implements ModelProvider {
       context,
     );
     const finalRequest = modelRequestFromDecision(beforeProvider);
-    const events: ModelStreamEvent[] = [];
     for await (const event of this.base.stream(finalRequest, signal)) {
-      events.push(event);
+      const afterProvider: ExtensionDispatchResult<
+        { event: ModelStreamEvent },
+        { event: ModelStreamEvent }
+      > = await host.dispatch("after_provider_response", { event }, context);
+      assertModelDecisionAllowed(afterProvider);
+      const response =
+        afterProvider.action === "replace"
+          ? afterProvider.result.event
+          : afterProvider.payload.event;
+      if (!isModelStreamEvent(response)) {
+        throw new TypeError("Model extension returned an invalid event");
+      }
+      yield response;
     }
-    const afterProvider = await host.dispatch<
-      { events: ModelStreamEvent[] },
-      { events: ModelStreamEvent[] } | ModelStreamEvent[]
-    >("after_provider_response", { events }, context);
-    const response = modelEventsFromDecision(afterProvider);
-    yield* response;
+  }
+}
+
+class IncrementalExtensionPolicy extends ResiliencePolicy {
+  public constructor(options: ResiliencePolicyOptions) {
+    super(options);
+  }
+
+  public async *stream<T>(
+    operation: (signal: AbortSignal) => AsyncIterable<T>,
+    callerSignal?: AbortSignal,
+    onRetry?: (event: StreamEvent) => void,
+  ): AsyncIterable<T> {
+    void onRetry;
+    if (callerSignal?.aborted) throw callerSignal.reason;
+    const controller = new AbortController();
+    let rejectCaller!: (error: unknown) => void;
+    const callerAbortPromise = new Promise<never>((_, reject) => {
+      rejectCaller = reject;
+    });
+    const abortFromCaller = (): void => {
+      const reason = callerSignal?.reason;
+      controller.abort(reason);
+      rejectCaller(reason);
+    };
+    if (callerSignal)
+      callerSignal.addEventListener("abort", abortFromCaller, { once: true });
+    let timeout: NodeJS.Timeout | undefined;
+    let rejectTimeout!: (error: unknown) => void;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      rejectTimeout = reject;
+    });
+    if (this.timeoutMs !== undefined) {
+      timeout = setTimeout(() => {
+        const error = new OperationTimeoutError(this.timeoutMs!);
+        controller.abort(error);
+        rejectTimeout(error);
+      }, this.timeoutMs);
+    }
+    const iterator = operation(controller.signal)[Symbol.asyncIterator]();
+    try {
+      while (true) {
+        const next = iterator.next();
+        void next.catch(() => undefined);
+        const result = await Promise.race([next, timeoutPromise, callerAbortPromise]);
+        if (result.done) return;
+        yield result.value;
+      }
+    } finally {
+      const returnResult = iterator.return?.();
+      if (returnResult) void Promise.resolve(returnResult).catch(() => undefined);
+      if (timeout) clearTimeout(timeout);
+      callerSignal?.removeEventListener("abort", abortFromCaller);
+    }
   }
 }
 
@@ -297,20 +374,6 @@ function modelRequestFromDecision(
   return value;
 }
 
-function modelEventsFromDecision(
-  decision: ExtensionDispatchResult<
-    { events: ModelStreamEvent[] },
-    { events: ModelStreamEvent[] } | ModelStreamEvent[]
-  >,
-): ModelStreamEvent[] {
-  assertModelDecisionAllowed(decision);
-  const value = decision.action === "replace" ? decision.result : decision.payload;
-  const events = Array.isArray(value) ? value : value.events;
-  if (!Array.isArray(events))
-    throw new TypeError("Model extension returned invalid events");
-  return events;
-}
-
 function assertModelDecisionAllowed<Payload, Result>(
   decision: ExtensionDispatchResult<Payload, Result>,
 ): asserts decision is Exclude<
@@ -320,6 +383,14 @@ function assertModelDecisionAllowed<Payload, Result>(
   if (decision.action === "block") throw new ExtensionHostBlockedError(decision.reason);
   if (decision.action === "cancel")
     throw new ExtensionHostCancelledError(decision.reason);
+}
+
+function isModelStreamEvent(value: unknown): value is ModelStreamEvent {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { type?: unknown }).type === "string"
+  );
 }
 
 function isModelRequest(value: unknown): value is ModelRequest {

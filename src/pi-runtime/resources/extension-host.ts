@@ -129,6 +129,7 @@ export class ExtensionHost {
     this.options = options;
     if (options.extensions && options.extensions.length > 0) {
       this.loading = this.loadAll(options.extensions);
+      void this.loading.catch(() => undefined);
     }
   }
 
@@ -157,6 +158,7 @@ export class ExtensionHost {
     this.closing = false;
     this.controller = new AbortController();
     this.loading = this.loadAll(extensions);
+    void this.loading.catch(() => undefined);
     await this.loading;
   }
 
@@ -188,7 +190,7 @@ export class ExtensionHost {
           result = (await hook.handler(current, extensionContext)) as
             ExtensionHookResult<Payload, Result> | undefined;
         } catch (error) {
-          this.reportError({
+          await this.reportError({
             type: "extension-error",
             extension: hook.extension,
             hook: hook.event,
@@ -235,6 +237,7 @@ export class ExtensionHost {
       operationController.abort(new Error("Extension aborted the operation"));
     });
     let result: unknown;
+    let failed = false;
     let failure: unknown;
     let toolInput: Record<string, unknown> = input;
     try {
@@ -267,6 +270,7 @@ export class ExtensionHost {
       if (resultEvent.action === "replace") result = resultEvent.result;
       else result = resultEvent.payload.result;
     } catch (error) {
+      failed = true;
       failure = error;
     } finally {
       try {
@@ -276,21 +280,24 @@ export class ExtensionHost {
             name,
             input: toolInput,
             result,
-            ...(failure === undefined ? {} : { error: errorMessage(failure) }),
+            ...(failed ? { error: errorMessage(failure) } : {}),
           },
           { ...operationContext, signal: undefined, controller: undefined },
         );
-        if (failure === undefined) {
+        if (!failed) {
           assertAllowed(end);
           if (end.action === "replace") result = end.result;
           else result = end.payload.result ?? result;
         }
       } catch (error) {
-        if (failure === undefined) failure = error;
+        if (!failed) {
+          failed = true;
+          failure = error;
+        }
       }
       callerSignal.removeEventListener("abort", onAbort);
     }
-    if (failure !== undefined) throw failure;
+    if (failed) throw failure;
     return result as Result;
   }
 
@@ -361,6 +368,7 @@ export class ExtensionHost {
   ): Promise<ExtensionDispatchResult<unknown, unknown>> {
     if (!isLegacyEvent(event)) return { action: "continue", payload: event };
     const mapped = legacyEvent(event);
+    if (!mapped) return { action: "continue", payload: event };
     return this.dispatch(mapped.type, mapped.payload);
   }
 
@@ -397,7 +405,7 @@ export class ExtensionHost {
     this.closed = true;
     this.closing = false;
     for (const error of failures) {
-      this.reportError({
+      await this.reportError({
         type: "extension-error",
         extension: "<cleanup>",
         hook: "close",
@@ -435,7 +443,6 @@ export class ExtensionHost {
     try {
       setupResult = definition.setup(api);
     } catch (error) {
-      if (error instanceof ExtensionToolCollisionError) throw error;
       return this.failLoad(definition, loaded, error);
     }
     if (isPromiseLike(setupResult)) {
@@ -462,7 +469,7 @@ export class ExtensionHost {
     );
     for (const result of cleanupResults) {
       if (result.status === "rejected") {
-        this.reportError({
+        await this.reportError({
           type: "extension-error",
           extension: definition.name,
           hook: "close",
@@ -471,7 +478,7 @@ export class ExtensionHost {
         });
       }
     }
-    this.reportError({
+    await this.reportError({
       type: "extension-error",
       extension: definition.name,
       hook: "load",
@@ -644,9 +651,9 @@ export class ExtensionHost {
     if (values.has(name)) throw new Error(`Duplicate extension ${kind}: ${name}`);
   }
 
-  private reportError(error: ExtensionError): void {
+  private async reportError(error: ExtensionError): Promise<void> {
     try {
-      this.options.onError?.(error);
+      await this.options.onError?.(error);
     } catch {
       // Error reporting is isolated from extension dispatch and cleanup.
     }
@@ -703,17 +710,16 @@ function isPromiseLike(value: unknown): value is Promise<void> {
   return typeof value === "object" && value !== null && "then" in value;
 }
 
-function legacyEvent(event: LegacyEvent): {
-  type: ExtensionEventName;
-  payload: unknown;
-} {
+function legacyEvent(event: LegacyEvent):
+  | {
+      type: ExtensionEventName;
+      payload: unknown;
+    }
+  | undefined {
   const mapping: Record<string, ExtensionEventName> = {
     "session-start": "session_start",
     "session-end": "session_shutdown",
-    "before-model": "before_agent_start",
-    "after-model": "after_provider_response",
-    "before-tool": "tool_execution_start",
-    "after-tool": "tool_result",
   };
-  return { type: mapping[event.type] ?? "input", payload: event };
+  const type = mapping[event.type];
+  return type ? { type, payload: event } : undefined;
 }

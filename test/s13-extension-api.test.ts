@@ -157,6 +157,37 @@ describe("Task 6 extension API", () => {
     expect(seen).toEqual(["broken", "healthy"]);
   });
 
+  it("isolates rejected async error reporters from later hooks", async () => {
+    const seen: string[] = [];
+    const host = new ExtensionHost({
+      onError: async () => {
+        throw new Error("async reporter failed");
+      },
+    });
+    await host.load({
+      name: "broken",
+      setup: (api) => {
+        api.on("input", () => {
+          seen.push("broken");
+          throw new Error("hook failed");
+        });
+      },
+    });
+    await host.load({
+      name: "healthy",
+      setup: (api) => {
+        api.on("input", () => {
+          seen.push("healthy");
+        });
+      },
+    });
+
+    await expect(host.dispatch("input", "value")).resolves.toMatchObject({
+      action: "continue",
+    });
+    expect(seen).toEqual(["broken", "healthy"]);
+  });
+
   it("cleans loaded extensions and failed registrations after a batch load failure", async () => {
     const calls: string[] = [];
     const loaded: ExtensionDefinition = {
@@ -216,6 +247,33 @@ describe("Task 6 extension API", () => {
     expect(errors).toContainEqual(
       expect.objectContaining({ hook: "close", error: expect.any(Error) }),
     );
+  });
+
+  it("cleans registrations created before a tool collision aborts extension setup", async () => {
+    const calls: string[] = [];
+    const host = new ExtensionHost({ reservedToolNames: ["built-in"] });
+    await host.load({
+      name: "loaded",
+      setup: (api) => {
+        api.addCleanup(() => {
+          calls.push("loaded-cleanup");
+        });
+      },
+    });
+    await expect(
+      host.load({
+        name: "collision",
+        setup: (api) => {
+          api.addCleanup(() => {
+            calls.push("collision-cleanup");
+          });
+          api.registerTool(tool("built-in", async () => "collision"));
+        },
+      }),
+    ).rejects.toThrow("collides with built-in tool");
+
+    await host.close("collision");
+    expect(calls).toEqual(["collision-cleanup", "loaded-cleanup"]);
   });
 
   it("lets a hook abort its current dispatch through the context boundary", async () => {
@@ -373,6 +431,27 @@ describe("Task 6 extension API", () => {
       "failed:tool failed",
       "blocked:caller cancelled",
     ]);
+  });
+
+  it("preserves an undefined thrown failure as a failed tool lifecycle", async () => {
+    const ended: Array<{ error?: string; result?: unknown }> = [];
+    const host = new ExtensionHost();
+    await host.load({
+      name: "undefined-failure",
+      setup: (api) => {
+        api.registerTool(
+          tool("throws-undefined", async () => {
+            throw undefined;
+          }),
+        );
+        api.on("tool_execution_end", (payload) => {
+          ended.push({ error: String(payload.error), result: payload.result });
+        });
+      },
+    });
+
+    await expect(host.executeTool("throws-undefined", {})).rejects.toBeUndefined();
+    expect(ended).toEqual([{ error: "undefined", result: undefined }]);
   });
 
   it("scopes command aborts to one invocation and honors caller cancellation", async () => {
@@ -678,13 +757,13 @@ describe("Task 6 extension API", () => {
                 ],
               },
             }));
-            api.on("after_provider_response", () => ({
+            api.on<{ event: StreamEvent }>("after_provider_response", (payload) => ({
               action: "replace",
               result: {
-                events: [
-                  { type: "text-delta", text: "replaced" },
-                  { type: "done", reason: "stop" },
-                ],
+                event:
+                  payload.event.type === "text-delta"
+                    ? { type: "text-delta", text: "replaced" }
+                    : payload.event,
               },
             }));
           },
@@ -751,25 +830,164 @@ describe("Task 6 extension API", () => {
     }
   });
 
-  it("rejects extension tools that collide with built-in tools", () => {
-    expect(() =>
-      createApp({
-        config: resolveConfig([], {}, {}),
-        provider: {
-          async *stream(): AsyncIterable<StreamEvent> {
+  it("dispatches model and tool lifecycle events exactly once", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "my-pi-extension-once-workspace-"));
+    const sessions = await mkdtemp(join(tmpdir(), "my-pi-extension-once-sessions-"));
+    const counts = { model: 0, tool: 0 };
+    let request = 0;
+    const app = createApp({
+      config: resolveConfig(
+        ["--workspace", workspace, "--session-root", sessions],
+        {},
+        {},
+      ),
+      provider: {
+        async *stream(): AsyncIterable<StreamEvent> {
+          if (request++ === 0) {
+            yield {
+              type: "tool-call",
+              id: "once-tool",
+              name: "once",
+              arguments: "{}",
+            };
+            yield { type: "done", reason: "tool_calls" };
+          } else {
             yield { type: "done", reason: "stop" };
+          }
+        },
+      },
+      extensions: [
+        {
+          name: "once-extension",
+          setup: (api) => {
+            api.registerTool({
+              name: "once",
+              description: "once",
+              parameters: { type: "object" },
+              execute: async () => "done",
+            });
+            api.on("before_agent_start", () => {
+              counts.model += 1;
+            });
+            api.on("tool_execution_start", () => {
+              counts.tool += 1;
+            });
           },
         },
-        extensions: [
-          {
-            name: "collision",
-            setup: (api) => {
-              api.registerTool(tool("read_file", async () => "collision"));
-            },
+      ],
+    });
+    try {
+      for await (const event of app.run("once", { sessionId: "once" })) {
+        void event;
+      }
+      expect(counts).toEqual({ model: 2, tool: 1 });
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+      await rm(sessions, { recursive: true, force: true });
+    }
+  });
+
+  it("yields provider events incrementally while response hooks are enabled", async () => {
+    const workspace = await mkdtemp(
+      join(tmpdir(), "my-pi-extension-stream-workspace-"),
+    );
+    const sessions = await mkdtemp(join(tmpdir(), "my-pi-extension-stream-sessions-"));
+    let release!: () => void;
+    let firstYielded = false;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const received: StreamEvent[] = [];
+    const app = createApp({
+      config: resolveConfig(
+        ["--workspace", workspace, "--session-root", sessions],
+        {},
+        {},
+      ),
+      provider: {
+        async *stream(): AsyncIterable<StreamEvent> {
+          firstYielded = true;
+          yield { type: "text-delta", text: "first" };
+          await gate;
+          yield { type: "done", reason: "stop" };
+        },
+      },
+      extensions: [
+        {
+          name: "stream-extension",
+          setup: (api) => {
+            api.on("after_provider_response", () => ({ action: "continue" }));
           },
-        ],
-      }),
-    ).toThrow("collides with built-in tool: read_file");
+        },
+      ],
+    });
+    let running: Promise<void> | undefined;
+    try {
+      running = (async () => {
+        for await (const event of app.run("stream", { sessionId: "stream" })) {
+          received.push(event);
+        }
+      })();
+      while (!firstYielded) await new Promise<void>((resolve) => setImmediate(resolve));
+      const deadline = Date.now() + 500;
+      while (
+        !received.some(
+          (event) => event.type === "text-delta" && event.text === "first",
+        ) &&
+        Date.now() < deadline
+      ) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      expect(received).toContainEqual({ type: "text-delta", text: "first" });
+      release();
+      await running;
+    } finally {
+      release();
+      await running?.catch(() => undefined);
+      await rm(workspace, { recursive: true, force: true });
+      await rm(sessions, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects extension tools that collide with built-in tools", async () => {
+    const workspace = await mkdtemp(
+      join(tmpdir(), "my-pi-extension-collision-workspace-"),
+    );
+    const sessions = await mkdtemp(
+      join(tmpdir(), "my-pi-extension-collision-sessions-"),
+    );
+    const app = createApp({
+      config: resolveConfig(
+        ["--workspace", workspace, "--session-root", sessions],
+        {},
+        {},
+      ),
+      provider: {
+        async *stream(): AsyncIterable<StreamEvent> {
+          yield { type: "done", reason: "stop" };
+        },
+      },
+      extensions: [
+        {
+          name: "collision",
+          setup: (api) => {
+            api.registerTool(tool("read_file", async () => "collision"));
+          },
+        },
+      ],
+    });
+    try {
+      await expect(
+        (async () => {
+          for await (const event of app.run("collision", { sessionId: "collision" })) {
+            void event;
+          }
+        })(),
+      ).rejects.toThrow("collides with built-in tool: read_file");
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+      await rm(sessions, { recursive: true, force: true });
+    }
   });
 
   it("exposes application bridges for extension commands and registrations", async () => {
