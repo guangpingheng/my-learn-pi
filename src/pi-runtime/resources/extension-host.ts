@@ -14,7 +14,10 @@ import type {
   ExtensionTool,
   ExtensionToolContext,
   ExtensionUI,
+  ExtensionUIErrorResult,
 } from "./extension-api.js";
+
+export const EXTENSION_UI_TIMEOUT_MS = 1_000;
 
 export type ExtensionDispatchResult<Payload, Result> =
   | { action: "continue"; payload: Payload }
@@ -61,8 +64,10 @@ export interface ExtensionHostOptions {
   isIdle?: () => boolean;
   ui?: ExtensionUIHandlers;
   uiRequestSink?: (request: CustomUIRequest) => unknown | Promise<unknown>;
+  uiTimeoutMs?: number;
   extensions?: readonly ExtensionFactory[];
   trusted?: boolean;
+  reservedToolNames?: readonly string[];
 }
 
 export interface ExtensionToolExecutionContext {
@@ -96,6 +101,13 @@ export class ExtensionHostCancelledError extends Error {
   public constructor(reason = "Extension cancelled the operation") {
     super(reason);
     this.name = "ExtensionHostCancelledError";
+  }
+}
+
+export class ExtensionToolCollisionError extends Error {
+  public constructor(name: string) {
+    super(`Extension tool collides with built-in tool: ${name}`);
+    this.name = "ExtensionToolCollisionError";
   }
 }
 
@@ -156,7 +168,8 @@ export class ExtensionHost {
     await this.loading;
     if (this.closed) return { action: "continue", payload };
     const signal = context.signal ?? this.controller.signal;
-    if (signal.aborted) return { action: "cancel", reason: "aborted" };
+    if (signal.aborted)
+      return { action: "cancel", reason: errorMessage(signal.reason) };
     const operationController = context.controller ?? new AbortController();
     const onAbort = (): void => operationController.abort(signal.reason);
     if (signal !== operationController.signal) {
@@ -221,6 +234,9 @@ export class ExtensionHost {
     const toolContext = this.createContext(context, operationController.signal, () => {
       operationController.abort(new Error("Extension aborted the operation"));
     });
+    let result: unknown;
+    let failure: unknown;
+    let toolInput: Record<string, unknown> = input;
     try {
       const start = await this.dispatch(
         "tool_execution_start",
@@ -240,38 +256,42 @@ export class ExtensionHost {
       if (!isToolCallPayload(callPayload)) {
         throw new TypeError("tool_call replacement must contain name and input");
       }
-      let result: unknown;
-      try {
-        result = await tool.execute(callPayload.input, toolContext);
-      } catch (error) {
-        await this.dispatch(
-          "tool_execution_end",
-          {
-            name,
-            input: callPayload.input,
-            error: error instanceof Error ? error.message : String(error),
-          },
-          operationContext,
-        );
-        throw error;
-      }
+      toolInput = callPayload.input;
+      result = await tool.execute(toolInput, toolContext);
       const resultEvent = await this.dispatch(
         "tool_result",
-        { name, input: callPayload.input, result },
+        { name, input: toolInput, result },
         operationContext,
       );
       assertAllowed(resultEvent);
       if (resultEvent.action === "replace") result = resultEvent.result;
       else result = resultEvent.payload.result;
-      await this.dispatch(
-        "tool_execution_end",
-        { name, input: callPayload.input, result },
-        operationContext,
-      );
-      return result as Result;
+    } catch (error) {
+      failure = error;
     } finally {
+      try {
+        const end = await this.dispatch(
+          "tool_execution_end",
+          {
+            name,
+            input: toolInput,
+            result,
+            ...(failure === undefined ? {} : { error: errorMessage(failure) }),
+          },
+          { ...operationContext, signal: undefined, controller: undefined },
+        );
+        if (failure === undefined) {
+          assertAllowed(end);
+          if (end.action === "replace") result = end.result;
+          else result = end.payload.result ?? result;
+        }
+      } catch (error) {
+        if (failure === undefined) failure = error;
+      }
       callerSignal.removeEventListener("abort", onAbort);
     }
+    if (failure !== undefined) throw failure;
+    return result as Result;
   }
 
   public async executeCommand<T = unknown>(
@@ -282,13 +302,21 @@ export class ExtensionHost {
     await this.loading;
     const command = this.commandsByName.get(name);
     if (!command) throw new Error(`Unknown extension command: ${name}`);
-    return (await command(
-      args,
-      this.createContext(context, context.signal ?? this.controller.signal, () => {
-        if (context.signal === undefined)
-          this.controller.abort(new Error("Extension aborted the command"));
-      }) as ExtensionCommandContext,
-    )) as T;
+    const callerSignal = context.signal ?? this.controller.signal;
+    const invocationController = new AbortController();
+    const onAbort = (): void => invocationController.abort(callerSignal.reason);
+    if (callerSignal.aborted) invocationController.abort(callerSignal.reason);
+    else callerSignal.addEventListener("abort", onAbort, { once: true });
+    try {
+      return (await command(
+        args,
+        this.createContext(context, invocationController.signal, () => {
+          invocationController.abort(new Error("Extension aborted the command"));
+        }) as ExtensionCommandContext,
+      )) as T;
+    } finally {
+      callerSignal.removeEventListener("abort", onAbort);
+    }
   }
 
   public tools(): ExtensionTool[] {
@@ -328,25 +356,30 @@ export class ExtensionHost {
     return () => this.commandsByName.delete(name);
   }
 
-  public async emit(event: unknown): Promise<void> {
-    if (!isLegacyEvent(event)) return;
+  public async emit(
+    event: unknown,
+  ): Promise<ExtensionDispatchResult<unknown, unknown>> {
+    if (!isLegacyEvent(event)) return { action: "continue", payload: event };
     const mapped = legacyEvent(event);
-    await this.dispatch(mapped.type, mapped.payload);
+    return this.dispatch(mapped.type, mapped.payload);
   }
 
   public async close(reason = "closed"): Promise<void> {
     if (this.closed || this.closing) return;
     this.closing = true;
+    await this.loading.catch(() => undefined);
+    this.loading = Promise.resolve();
     await this.dispatch("session_shutdown", { reason });
     this.controller.abort(reason);
     const failures: unknown[] = [];
     for (const extension of [...this.loaded].reverse()) {
-      for (const cleanup of [...extension.cleanups].reverse()) {
-        try {
-          await cleanup();
-        } catch (error) {
-          failures.push(error);
-        }
+      const cleanupResults = await Promise.allSettled(
+        [...extension.cleanups]
+          .reverse()
+          .map((cleanup) => Promise.resolve().then(cleanup)),
+      );
+      for (const result of cleanupResults) {
+        if (result.status === "rejected") failures.push(result.reason);
       }
       try {
         await extension.close?.();
@@ -374,11 +407,20 @@ export class ExtensionHost {
     }
   }
 
-  private async loadAll(extensions: readonly ExtensionFactory[]): Promise<void> {
-    for (const extension of extensions) await this.loadOne(extension);
+  private loadAll(extensions: readonly ExtensionFactory[]): Promise<void> {
+    let pending: Promise<void> | undefined;
+    for (const extension of extensions) {
+      if (pending) {
+        pending = pending.then(() => this.loadOne(extension));
+        continue;
+      }
+      const operation = this.loadOne(extension);
+      if (isPromiseLike(operation)) pending = operation;
+    }
+    return pending ?? Promise.resolve();
   }
 
-  private async loadOne(extension: ExtensionFactory): Promise<void> {
+  private loadOne(extension: ExtensionFactory): void | Promise<void> {
     this.assertOpen();
     if (this.options.trusted === false) {
       throw new Error("Untrusted extensions cannot be executed");
@@ -389,38 +431,87 @@ export class ExtensionHost {
     }
     const loaded: LoadedExtension = { name: definition.name, cleanups: [] };
     const api = this.createAPI(definition.name, loaded);
+    let setupResult: void | Promise<void>;
     try {
-      await definition.setup(api);
-      loaded.close = definition.close;
-      this.loaded.push(loaded);
+      setupResult = definition.setup(api);
     } catch (error) {
-      for (const cleanup of loaded.cleanups.reverse()) await cleanup();
-      this.reportError({
-        type: "extension-error",
-        extension: definition.name,
-        hook: "load",
-        event: "load",
-        error,
-      });
-      throw error;
+      if (error instanceof ExtensionToolCollisionError) throw error;
+      return this.failLoad(definition, loaded, error);
     }
+    if (isPromiseLike(setupResult)) {
+      return setupResult.then(
+        () => this.finishLoad(definition, loaded),
+        (error) => this.failLoad(definition, loaded, error),
+      );
+    }
+    this.finishLoad(definition, loaded);
+  }
+
+  private finishLoad(definition: ExtensionDefinition, loaded: LoadedExtension): void {
+    loaded.close = definition.close;
+    this.loaded.push(loaded);
+  }
+
+  private async failLoad(
+    definition: ExtensionDefinition,
+    loaded: LoadedExtension,
+    error: unknown,
+  ): Promise<never> {
+    const cleanupResults = await Promise.allSettled(
+      [...loaded.cleanups].reverse().map((cleanup) => Promise.resolve().then(cleanup)),
+    );
+    for (const result of cleanupResults) {
+      if (result.status === "rejected") {
+        this.reportError({
+          type: "extension-error",
+          extension: definition.name,
+          hook: "close",
+          event: "close",
+          error: result.reason,
+        });
+      }
+    }
+    this.reportError({
+      type: "extension-error",
+      extension: definition.name,
+      hook: "load",
+      event: "load",
+      error,
+    });
+    throw error;
   }
 
   private createAPI(extension: string, loaded: LoadedExtension): ExtensionAPI {
     return {
-      registerTool: (tool) => this.registerTool(tool),
-      registerCommand: (name, command) => this.registerCommand(name, command),
+      registerTool: (tool) => {
+        const dispose = this.registerTool(tool);
+        loaded.cleanups.push(dispose);
+        return dispose;
+      },
+      registerCommand: (name, command) => {
+        const dispose = this.registerCommand(name, command);
+        loaded.cleanups.push(dispose);
+        return dispose;
+      },
       registerShortcut: (name, command) => {
         this.assertOpen();
         this.assertName(name, "shortcut", this.shortcutsByName);
         this.shortcutsByName.set(name, command);
-        return () => this.shortcutsByName.delete(name);
+        const dispose = (): void => {
+          this.shortcutsByName.delete(name);
+        };
+        loaded.cleanups.push(dispose);
+        return dispose;
       },
       registerFlag: (name, flag) => {
         this.assertOpen();
         this.assertName(name, "flag", this.flagsByName);
         this.flagsByName.set(name, flag);
-        return () => this.flagsByName.delete(name);
+        const dispose = (): void => {
+          this.flagsByName.delete(name);
+        };
+        loaded.cleanups.push(dispose);
+        return dispose;
       },
       registerProvider: (
         nameOrProvider: string | ExtensionProvider,
@@ -435,7 +526,11 @@ export class ExtensionHost {
           throw new TypeError(`Extension provider requires a value: ${name}`);
         this.assertName(name, "provider", this.providersByName);
         this.providersByName.set(name, provider);
-        return () => this.providersByName.delete(name);
+        const dispose = (): void => {
+          this.providersByName.delete(name);
+        };
+        loaded.cleanups.push(dispose);
+        return dispose;
       },
       on: (event, handler) => {
         this.assertOpen();
@@ -447,12 +542,14 @@ export class ExtensionHost {
         const hooks = this.hooks.get(event) ?? [];
         hooks.push(registered);
         this.hooks.set(event, hooks);
-        return () => {
+        const dispose = (): void => {
           const current = this.hooks.get(event);
           if (!current) return;
           const index = current.indexOf(registered);
           if (index >= 0) current.splice(index, 1);
         };
+        loaded.cleanups.push(dispose);
+        return dispose;
       },
       addCleanup: (cleanup) => {
         loaded.cleanups.push(cleanup);
@@ -467,9 +564,14 @@ export class ExtensionHost {
   private registerTool(tool: ExtensionTool): () => void {
     this.assertOpen();
     if (!tool.name) throw new TypeError("Extension tool requires a name");
+    if (this.options.reservedToolNames?.includes(tool.name)) {
+      throw new ExtensionToolCollisionError(tool.name);
+    }
     this.assertName(tool.name, "tool", this.toolsByName);
     this.toolsByName.set(tool.name, tool);
-    return () => this.toolsByName.delete(tool.name);
+    return (): void => {
+      this.toolsByName.delete(tool.name);
+    };
   }
 
   private createContext(
@@ -506,10 +608,32 @@ export class ExtensionHost {
       select: async (title, options) => await ui?.select?.(title, options),
       confirm: async (title, message) => (await ui?.confirm?.(title, message)) ?? false,
       input: async (title, placeholder) => await ui?.input?.(title, placeholder),
-      custom: async (request) =>
-        ((await ui?.custom?.(request)) ??
-          (await this.options.uiRequestSink?.(request))) as never,
+      custom: async <TResult>(request: CustomUIRequest) =>
+        (await this.customUI(request)) as TResult | ExtensionUIErrorResult | undefined,
     };
+  }
+
+  private async customUI(request: CustomUIRequest): Promise<unknown> {
+    const handler = this.options.ui?.custom ?? this.options.uiRequestSink;
+    if (!handler) return undefined;
+    const timeout = this.options.uiTimeoutMs ?? EXTENSION_UI_TIMEOUT_MS;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        Promise.resolve().then(() => handler(request)),
+        new Promise<ExtensionUIErrorResult>((resolve) => {
+          timer = setTimeout(
+            () => resolve({ ok: false, error: "custom-ui-timeout" }),
+            timeout,
+          );
+        }),
+      ]).catch(
+        () =>
+          ({ ok: false, error: "custom-ui-error" }) satisfies ExtensionUIErrorResult,
+      );
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   private assertOpen(): void {
@@ -521,7 +645,11 @@ export class ExtensionHost {
   }
 
   private reportError(error: ExtensionError): void {
-    this.options.onError?.(error);
+    try {
+      this.options.onError?.(error);
+    } catch {
+      // Error reporting is isolated from extension dispatch and cleanup.
+    }
   }
 }
 
@@ -565,6 +693,14 @@ function isLegacyEvent(value: unknown): value is LegacyEvent {
     value !== null &&
     typeof (value as LegacyEvent).type === "string"
   );
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function isPromiseLike(value: unknown): value is Promise<void> {
+  return typeof value === "object" && value !== null && "then" in value;
 }
 
 function legacyEvent(event: LegacyEvent): {

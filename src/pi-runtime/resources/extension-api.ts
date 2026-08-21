@@ -45,7 +45,14 @@ export interface ExtensionUI {
   ): Promise<T | undefined>;
   confirm(title: string, message?: string): Promise<boolean>;
   input(title: string, placeholder?: string): Promise<string | undefined>;
-  custom<TResult = JsonValue>(request: CustomUIRequest): Promise<TResult | undefined>;
+  custom<TResult = JsonValue>(
+    request: CustomUIRequest,
+  ): Promise<TResult | ExtensionUIErrorResult | undefined>;
+}
+
+export interface ExtensionUIErrorResult {
+  ok: false;
+  error: "custom-ui-error" | "custom-ui-timeout";
 }
 
 export interface ExtensionContext {

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 
 import type { ModelProvider } from "../src/llm/provider.js";
 import type { StreamEvent } from "../src/protocol/events.js";
@@ -9,6 +10,7 @@ import {
   ExtensionHost,
   ExtensionHostCancelledError,
   ExtensionHostBlockedError,
+  EXTENSION_UI_TIMEOUT_MS,
   type ExtensionDefinition,
 } from "../src/pi-runtime/resources/extension-host.js";
 import type {
@@ -17,6 +19,7 @@ import type {
 } from "../src/pi-runtime/resources/extension-api.js";
 import { createApp } from "../projects/my-pi/src/app.js";
 import { resolveConfig } from "../projects/my-pi/src/config/config.js";
+import { runCli } from "../projects/my-pi/src/cli.js";
 
 function tool<Input = Record<string, unknown>, Result = unknown>(
   name: string,
@@ -121,6 +124,98 @@ describe("Task 6 extension API", () => {
       action: "cancel",
       reason: "user",
     });
+  });
+
+  it("continues dispatch when the extension error reporter itself throws", async () => {
+    const seen: string[] = [];
+    const host = new ExtensionHost({
+      onError: () => {
+        throw new Error("reporter failed");
+      },
+    });
+    await host.load({
+      name: "broken",
+      setup: (api) => {
+        api.on("input", () => {
+          seen.push("broken");
+          throw new Error("hook failed");
+        });
+      },
+    });
+    await host.load({
+      name: "healthy",
+      setup: (api) => {
+        api.on("input", () => {
+          seen.push("healthy");
+        });
+      },
+    });
+
+    await expect(host.dispatch("input", "value")).resolves.toMatchObject({
+      action: "continue",
+    });
+    expect(seen).toEqual(["broken", "healthy"]);
+  });
+
+  it("cleans loaded extensions and failed registrations after a batch load failure", async () => {
+    const calls: string[] = [];
+    const loaded: ExtensionDefinition = {
+      name: "loaded",
+      setup: (api) => {
+        api.on("input", () => {
+          calls.push("loaded-hook");
+        });
+        api.addCleanup(() => {
+          calls.push("loaded-cleanup");
+        });
+      },
+    };
+    const failed: ExtensionDefinition = {
+      name: "failed",
+      setup: (api) => {
+        api.on("input", () => {
+          calls.push("failed-hook");
+        });
+        api.addCleanup(() => {
+          calls.push("failed-cleanup");
+        });
+        throw new Error("setup failed");
+      },
+    };
+    const host = new ExtensionHost({ extensions: [loaded, failed] });
+
+    await expect(host.dispatch("input", "value")).rejects.toThrow("setup failed");
+    await expect(host.close("failed-load")).resolves.toBeUndefined();
+    expect(calls).toEqual(["failed-cleanup", "loaded-cleanup"]);
+
+    await expect(host.reload([loaded])).resolves.toBeUndefined();
+    calls.length = 0;
+    await host.dispatch("input", "after-reload");
+    expect(calls).toEqual(["loaded-hook"]);
+  });
+
+  it("drains every cleanup after one cleanup fails and reports the failure", async () => {
+    const calls: string[] = [];
+    const errors: unknown[] = [];
+    const host = new ExtensionHost({ onError: (error) => errors.push(error) });
+    await host.load({
+      name: "cleanup-failure",
+      setup: (api) => {
+        api.addCleanup(() => {
+          calls.push("first");
+          throw new Error("first cleanup failed");
+        });
+        api.addCleanup(() => {
+          calls.push("second");
+        });
+      },
+    });
+
+    await expect(host.close("cleanup")).resolves.toBeUndefined();
+    expect(calls).toEqual(["second", "first"]);
+    expect(errors).toContainEqual(
+      expect.objectContaining({ hook: "close", error: expect.any(Error) }),
+    );
   });
 
   it("lets a hook abort its current dispatch through the context boundary", async () => {
@@ -241,6 +336,70 @@ describe("Task 6 extension API", () => {
     );
   });
 
+  it("always dispatches tool_execution_end for blocked, cancelled, and failed tools", async () => {
+    const ended: string[] = [];
+    const host = new ExtensionHost();
+    await host.load({
+      name: "lifecycle",
+      setup: (api) => {
+        api.registerTool(tool("blocked", async () => "never"));
+        api.registerTool(
+          tool("failed", async () => {
+            throw new Error("tool failed");
+          }),
+        );
+        api.on("tool_call", (payload) => {
+          if (payload.name === "blocked") return { action: "block", reason: "policy" };
+        });
+        api.on("tool_execution_end", (payload) => {
+          ended.push(`${payload.name}:${payload.error ?? "done"}`);
+        });
+      },
+    });
+
+    await expect(host.executeTool("blocked", {})).rejects.toBeInstanceOf(
+      ExtensionHostBlockedError,
+    );
+    await expect(host.executeTool("failed", {})).rejects.toThrow("tool failed");
+    expect(ended).toEqual(["blocked:policy", "failed:tool failed"]);
+
+    const caller = new AbortController();
+    caller.abort(new Error("caller cancelled"));
+    await expect(
+      host.executeTool("blocked", {}, { signal: caller.signal }),
+    ).rejects.toBeInstanceOf(ExtensionHostCancelledError);
+    expect(ended).toEqual([
+      "blocked:policy",
+      "failed:tool failed",
+      "blocked:caller cancelled",
+    ]);
+  });
+
+  it("scopes command aborts to one invocation and honors caller cancellation", async () => {
+    const host = new ExtensionHost();
+    await host.load({
+      name: "commands",
+      setup: (api) => {
+        api.registerCommand("abort", async (_args, context) => {
+          context.abort("only this command");
+          return context.signal.aborted;
+        });
+        api.registerCommand("signal", async (_args, context) => context.signal.aborted);
+        api.on("input", () => ({ action: "continue" }));
+      },
+    });
+
+    await expect(host.executeCommand("abort")).resolves.toBe(true);
+    await expect(host.dispatch("input", "future")).resolves.toMatchObject({
+      action: "continue",
+    });
+    const controller = new AbortController();
+    controller.abort(new Error("caller cancelled"));
+    await expect(
+      host.executeCommand("signal", "", { signal: controller.signal }),
+    ).resolves.toBe(true);
+  });
+
   it("registers commands and events, handles custom UI, and persists custom entries", async () => {
     const entries: ExtensionCustomEntry[] = [];
     const notifications: string[] = [];
@@ -264,7 +423,11 @@ describe("Task 6 extension API", () => {
             id: "confirm-change",
             title: "Confirm",
           });
-          await context.appendEntry({ type: "custom", key: "answer", value: answer });
+          await context.appendEntry({
+            type: "custom",
+            key: "answer",
+            value: answer as unknown as ExtensionCustomEntry["value"],
+          });
         });
         api.registerCommand("hello", async (args) => `hello ${args}`);
       },
@@ -318,6 +481,29 @@ describe("Task 6 extension API", () => {
     );
   });
 
+  it("returns bounded custom UI errors for rejected and hung handlers", async () => {
+    const rejected = new ExtensionHost({
+      ui: { custom: async () => Promise.reject(new Error("ui failed")) },
+    });
+    await expect(
+      rejected.ui().custom({ id: "rejected", title: "Rejected" }),
+    ).resolves.toEqual({
+      ok: false,
+      error: "custom-ui-error",
+    });
+
+    const started = Date.now();
+    const hung = new ExtensionHost({
+      uiTimeoutMs: 20,
+      ui: { custom: () => new Promise<never>(() => undefined) },
+    });
+    await expect(hung.ui().custom({ id: "hung", title: "Hung" })).resolves.toEqual({
+      ok: false,
+      error: "custom-ui-timeout",
+    });
+    expect(Date.now() - started).toBeLessThan(EXTENSION_UI_TIMEOUT_MS);
+  });
+
   it("keeps the legacy application lifecycle boundary available", async () => {
     const events: string[] = [];
     const host = new ExtensionHost();
@@ -332,7 +518,9 @@ describe("Task 6 extension API", () => {
         });
       },
     });
-    await host.emit({ type: "session-start", sessionId: "legacy-session" });
+    await expect(
+      host.emit({ type: "session-start", sessionId: "legacy-session" }),
+    ).resolves.toMatchObject({ action: "continue" });
     await host.close("done");
     expect(events).toEqual(["start", "shutdown"]);
   });
@@ -401,6 +589,269 @@ describe("Task 6 extension API", () => {
         }),
       );
       expect(events.at(-1)).toEqual({ type: "done", reason: "completed" });
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+      await rm(sessions, { recursive: true, force: true });
+    }
+  });
+
+  it("persists extension custom entries through the application session API", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "my-pi-extension-state-workspace-"));
+    const sessions = await mkdtemp(join(tmpdir(), "my-pi-extension-state-sessions-"));
+    const provider: ModelProvider = {
+      async *stream(): AsyncIterable<StreamEvent> {
+        yield { type: "done", reason: "stop" };
+      },
+    };
+    const app = createApp({
+      config: resolveConfig(
+        ["--workspace", workspace, "--session-root", sessions],
+        {},
+        {},
+      ),
+      provider,
+      extensions: [
+        {
+          name: "state-extension",
+          setup: (api) => {
+            api.on("session_start", async (_payload, context) => {
+              await context.appendEntry({
+                type: "custom",
+                key: "state",
+                value: "persisted",
+              });
+            });
+          },
+        },
+      ],
+    });
+
+    try {
+      for await (const event of app.run("persist state", { sessionId: "state" })) {
+        void event;
+      }
+      const recovered = await app.sessionManager
+        .startOrResume("state")
+        .then((session) => session.recover());
+      expect(recovered.auditEvents).toContainEqual({
+        type: "custom",
+        key: "state",
+        value: "persisted",
+      });
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+      await rm(sessions, { recursive: true, force: true });
+    }
+  });
+
+  it("consumes model hook transforms and blocks before the provider boundary", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "my-pi-extension-model-workspace-"));
+    const sessions = await mkdtemp(join(tmpdir(), "my-pi-extension-model-sessions-"));
+    const requests: string[] = [];
+    let providerCalls = 0;
+    const provider: ModelProvider = {
+      async *stream(request): AsyncIterable<StreamEvent> {
+        providerCalls += 1;
+        requests.push(request.messages.at(-1)?.content ?? "");
+        yield { type: "text-delta", text: "original" };
+        yield { type: "done", reason: "stop" };
+      },
+    };
+    const app = createApp({
+      config: resolveConfig(
+        ["--workspace", workspace, "--session-root", sessions],
+        {},
+        {},
+      ),
+      provider,
+      extensions: [
+        {
+          name: "model-extension",
+          setup: (api) => {
+            api.on("before_provider_request", (payload) => ({
+              action: "transform",
+              payload: {
+                ...payload,
+                messages: [
+                  ...(payload.messages as Array<{ role: string; content: string }>),
+                  { role: "user", content: "transformed" },
+                ],
+              },
+            }));
+            api.on("after_provider_response", () => ({
+              action: "replace",
+              result: {
+                events: [
+                  { type: "text-delta", text: "replaced" },
+                  { type: "done", reason: "stop" },
+                ],
+              },
+            }));
+          },
+        },
+      ],
+    });
+    try {
+      const events: StreamEvent[] = [];
+      for await (const event of app.run("model task", { sessionId: "model" })) {
+        events.push(event);
+      }
+      expect(requests.at(-1)).toBe("transformed");
+      expect(events).toContainEqual({ type: "text-delta", text: "replaced" });
+      expect(events).not.toContainEqual({ type: "text-delta", text: "original" });
+      expect(providerCalls).toBe(1);
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+      await rm(sessions, { recursive: true, force: true });
+    }
+  });
+
+  it("consumes model hook blocks before invoking the provider", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "my-pi-extension-block-workspace-"));
+    const sessions = await mkdtemp(join(tmpdir(), "my-pi-extension-block-sessions-"));
+    let providerCalls = 0;
+    const app = createApp({
+      config: resolveConfig(
+        ["--workspace", workspace, "--session-root", sessions],
+        {},
+        {},
+      ),
+      provider: {
+        async *stream(): AsyncIterable<StreamEvent> {
+          providerCalls += 1;
+          yield { type: "done", reason: "stop" };
+        },
+      },
+      extensions: [
+        {
+          name: "blocking-model-extension",
+          setup: (api) => {
+            api.on("before_provider_request", () => ({
+              action: "block",
+              reason: "policy",
+            }));
+          },
+        },
+      ],
+    });
+    try {
+      const events: StreamEvent[] = [];
+      for await (const event of app.run("blocked model task", {
+        sessionId: "blocked-model",
+      })) {
+        events.push(event);
+      }
+      expect(providerCalls).toBe(0);
+      expect(events).toContainEqual(
+        expect.objectContaining({ type: "error", message: "policy" }),
+      );
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+      await rm(sessions, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects extension tools that collide with built-in tools", () => {
+    expect(() =>
+      createApp({
+        config: resolveConfig([], {}, {}),
+        provider: {
+          async *stream(): AsyncIterable<StreamEvent> {
+            yield { type: "done", reason: "stop" };
+          },
+        },
+        extensions: [
+          {
+            name: "collision",
+            setup: (api) => {
+              api.registerTool(tool("read_file", async () => "collision"));
+            },
+          },
+        ],
+      }),
+    ).toThrow("collides with built-in tool: read_file");
+  });
+
+  it("exposes application bridges for extension commands and registrations", async () => {
+    const app = createApp({
+      config: resolveConfig([], {}, {}),
+      provider: {
+        async *stream(): AsyncIterable<StreamEvent> {
+          yield { type: "done", reason: "stop" };
+        },
+      },
+      extensions: [
+        {
+          name: "bridge",
+          setup: (api) => {
+            api.registerCommand("hello", async (args) => `hello:${args}`);
+            api.registerShortcut("ctrl-h", "hello");
+            api.registerFlag("--hello", { type: "boolean" });
+            api.registerProvider("bridge-provider", { name: "bridge-provider" });
+          },
+        },
+      ],
+    });
+    expect(app.extensions?.commands()).toEqual(["hello"]);
+    expect(app.extensions?.shortcuts()).toEqual(["ctrl-h"]);
+    expect(app.extensions?.flags()).toEqual(["--hello"]);
+    expect(app.extensions?.providers()).toEqual(["bridge-provider"]);
+    await expect(app.extensions?.executeCommand("hello", "world")).resolves.toBe(
+      "hello:world",
+    );
+  });
+
+  it("routes interactive custom UI through the existing TUI handler", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "my-pi-extension-ui-workspace-"));
+    const sessions = await mkdtemp(join(tmpdir(), "my-pi-extension-ui-sessions-"));
+    const consumed: string[] = [];
+    let customResponse: unknown;
+    const tui = {
+      consume: (event: { type: string; message?: string }) => {
+        if (event.message) consumed.push(event.message);
+      },
+      confirm: async () => false,
+      prompt: async () => "interactive-response",
+      close: () => undefined,
+    };
+    const output = new PassThrough();
+    const errors = new PassThrough();
+    const errorChunks: Buffer[] = [];
+    errors.on("data", (chunk: Buffer) => errorChunks.push(chunk));
+    try {
+      const code = await runCli(
+        ["--workspace", workspace, "--session-root", sessions, "interactive task"],
+        {
+          provider: {
+            async *stream(): AsyncIterable<StreamEvent> {
+              yield { type: "done", reason: "stop" };
+            },
+          },
+          interactive: true,
+          mountTui: async () => tui,
+          signalHandlers: { on: () => undefined, off: () => undefined },
+          stdout: output,
+          stderr: errors,
+          extensions: [
+            {
+              name: "interactive-ui",
+              setup: (api) => {
+                api.on("session_start", async (_payload, context) => {
+                  await context.ui.notify("hello");
+                  customResponse = await context.ui.custom({
+                    id: "question",
+                    title: "Question",
+                  });
+                });
+              },
+            },
+          ],
+        },
+      );
+      expect(code, Buffer.concat(errorChunks).toString("utf8")).toBe(0);
+      expect(customResponse).toBe("interactive-response");
+      expect(consumed).toContain("[extension] hello");
+      expect(consumed).toContain("[extension] Question");
     } finally {
       await rm(workspace, { recursive: true, force: true });
       await rm(sessions, { recursive: true, force: true });

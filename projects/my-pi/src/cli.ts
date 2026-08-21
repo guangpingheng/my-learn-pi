@@ -7,6 +7,7 @@ import type { CustomUIRequest } from "../../../src/pi-runtime/resources/extensio
 import type {
   ExtensionFactory,
   ExtensionHostOptions as RuntimeExtensionHostOptions,
+  ExtensionUIHandlers,
 } from "../../../src/pi-runtime/resources/extension-host.js";
 import { createApp, type CreateAppOptions, type MyPiApp } from "./app.js";
 import type { ApprovalMode, RunMode } from "./config/config.js";
@@ -271,6 +272,10 @@ export async function runCli(
       extensions: dependencies.extensions,
       extensionHostOptions: {
         ...dependencies.extensionHostOptions,
+        ui: {
+          ...(tui ? createTuiExtensionUi(tui) : {}),
+          ...dependencies.extensionHostOptions?.ui,
+        },
         uiRequestSink:
           dependencies.extensionHostOptions?.uiRequestSink ??
           (!tui && parsed.json
@@ -317,6 +322,52 @@ export async function runCli(
     signalHandlers.off("SIGINT", onAbort);
     tui?.close();
   }
+}
+
+function createTuiExtensionUi(tui: PiTuiHandle): ExtensionUIHandlers {
+  const prompt = async (title: string): Promise<string | undefined> => {
+    tui.consume({ type: "tool-progress", message: `[extension] ${title}` });
+    return (await tui.prompt()) ?? undefined;
+  };
+  return {
+    notify: async (message) => {
+      tui.consume({ type: "tool-progress", message: `[extension] ${message}` });
+    },
+    status: async (key, value) => {
+      tui.consume({
+        type: "tool-progress",
+        message: `[extension:${key}] ${value ?? ""}`,
+      });
+    },
+    widget: async (id, content) => {
+      tui.consume({
+        type: "tool-progress",
+        message: `[extension:${id}] ${content ?? ""}`,
+      });
+    },
+    input: (title) => prompt(title),
+    confirm: async (title, message) => {
+      const answer = await prompt(message ? `${title}: ${message}` : title);
+      return answer !== undefined && /^(?:y|yes)$/iu.test(answer.trim());
+    },
+    select: async (title, options) => {
+      const answer = await prompt(`${title} [${options.join(", ")}]`);
+      if (answer === undefined) return undefined;
+      const index = Number.parseInt(answer, 10);
+      return Number.isInteger(index) && index >= 0 && index < options.length
+        ? options[index]
+        : options.find((option) => option === answer);
+    },
+    custom: async (request) => {
+      const answer = await prompt(request.title);
+      if (answer === undefined) return undefined;
+      try {
+        return JSON.parse(answer) as unknown;
+      } catch {
+        return answer;
+      }
+    },
+  };
 }
 
 export function cliMain(argv: string[] = process.argv.slice(2)): Promise<number> {
