@@ -1,7 +1,19 @@
 import type { ModelProvider } from "../../../src/llm/provider.js";
+import type { ToolDefinition } from "../../../src/protocol/messages.js";
+import {
+  ExtensionHost as RuntimeExtensionHost,
+  type ExtensionFactory,
+  type ExtensionHostOptions as RuntimeExtensionHostOptions,
+} from "../../../src/pi-runtime/resources/extension-host.js";
 import { CodingAgent, type EventSink, type UiEventSink } from "./agent/coding-agent.js";
 import { Planner } from "./agent/planner.js";
-import type { ApprovalPolicy, ExtensionHost, ToolRegistry } from "./agent/task-loop.js";
+import type {
+  ApprovalPolicy,
+  ExtensionHost,
+  ToolExecutionContext,
+  ToolExecutionResult,
+  ToolRegistry,
+} from "./agent/task-loop.js";
 import { resolveConfig, type AppConfig, type ProjectConfig } from "./config/config.js";
 import { SessionManager } from "./session/session-manager.js";
 import {
@@ -24,6 +36,8 @@ export interface CreateAppOptions {
   eventSinkFactory?: () => EventSink;
   uiEventSinkFactory?: () => UiEventSink;
   snapshotStore?: SnapshotStore;
+  extensions?: readonly ExtensionFactory[];
+  extensionHostOptions?: Omit<RuntimeExtensionHostOptions, "extensions">;
 }
 
 export interface MyPiApp {
@@ -37,8 +51,33 @@ export interface MyPiApp {
 }
 
 export function createApp(options: CreateAppOptions): MyPiApp {
-  const registry =
+  const baseRegistry =
     options.registry ?? createFinalToolRegistry(options.config.workspaceRoot);
+  let runtimeHost: RuntimeExtensionHost | undefined;
+  let useInitialRuntimeHost = true;
+  const runtimeExtensionHostFactory =
+    options.extensions && options.extensions.length > 0
+      ? () => {
+          if (useInitialRuntimeHost) {
+            useInitialRuntimeHost = false;
+            return runtimeHost!;
+          }
+          runtimeHost = new RuntimeExtensionHost({
+            ...options.extensionHostOptions,
+            extensions: options.extensions,
+          });
+          return runtimeHost;
+        }
+      : undefined;
+  if (runtimeExtensionHostFactory) {
+    runtimeHost = new RuntimeExtensionHost({
+      ...options.extensionHostOptions,
+      extensions: options.extensions,
+    });
+  }
+  const registry = runtimeHost
+    ? new ExtensionToolRegistry(baseRegistry, () => runtimeHost)
+    : baseRegistry;
   const sessionManager =
     options.sessionManager ?? new SessionManager({ root: options.config.sessionRoot });
   const planner =
@@ -56,7 +95,7 @@ export function createApp(options: CreateAppOptions): MyPiApp {
         runMode: options.config.runMode,
         prompter: options.approvalPrompter ?? new TerminalPrompter(),
       }),
-    extensionHostFactory: options.extensionHostFactory,
+    extensionHostFactory: options.extensionHostFactory ?? runtimeExtensionHostFactory,
     eventSinkFactory: options.eventSinkFactory,
     uiEventSinkFactory: options.uiEventSinkFactory,
     snapshotStore:
@@ -69,6 +108,58 @@ export function createApp(options: CreateAppOptions): MyPiApp {
     sessionManager,
     run: (task, runOptions) => agent.run(task, runOptions),
   };
+}
+
+class ExtensionToolRegistry implements ToolRegistry {
+  public constructor(
+    private readonly base: ToolRegistry,
+    private readonly getHost: () => RuntimeExtensionHost | undefined,
+  ) {}
+
+  public schemas(): ToolDefinition[] {
+    const host = this.getHost();
+    return [...this.base.schemas(), ...(host?.tools() ?? [])];
+  }
+
+  public async execute(
+    name: string,
+    rawArguments: string,
+    context: ToolExecutionContext,
+  ): Promise<ToolExecutionResult> {
+    const host = this.getHost();
+    if (!host?.tools().some((tool) => tool.name === name)) {
+      return this.base.execute(name, rawArguments, context);
+    }
+    let input: unknown;
+    try {
+      input = JSON.parse(rawArguments) as unknown;
+    } catch (error) {
+      throw new TypeError(`Malformed arguments for ${name}`, { cause: error });
+    }
+    if (typeof input !== "object" || input === null || Array.isArray(input)) {
+      throw new TypeError(`Arguments for ${name} must be an object`);
+    }
+    const result = await host.executeTool(name, input as Record<string, unknown>, {
+      signal: context.signal,
+      workspaceRoot: context.workspaceRoot,
+      requestId: context.requestId,
+      sessionId: context.sessionId,
+    });
+    if (isToolResult(result)) return result;
+    return {
+      content: typeof result === "string" ? result : (JSON.stringify(result) ?? ""),
+      isError: false,
+    };
+  }
+}
+
+function isToolResult(value: unknown): value is ToolExecutionResult {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { content?: unknown }).content === "string" &&
+    typeof (value as { isError?: unknown }).isError === "boolean"
+  );
 }
 
 export function createConfiguredApp(

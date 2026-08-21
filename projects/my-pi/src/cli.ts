@@ -3,6 +3,11 @@ import { pathToFileURL } from "node:url";
 
 import { OpenAICompatibleProvider } from "../../../src/llm/openai-compatible-provider.js";
 import type { StreamEvent } from "../../../src/protocol/events.js";
+import type { CustomUIRequest } from "../../../src/pi-runtime/resources/extension-api.js";
+import type {
+  ExtensionFactory,
+  ExtensionHostOptions as RuntimeExtensionHostOptions,
+} from "../../../src/pi-runtime/resources/extension-host.js";
 import { createApp, type CreateAppOptions, type MyPiApp } from "./app.js";
 import type { ApprovalMode, RunMode } from "./config/config.js";
 import { resolveConfig, type AppConfig } from "./config/config.js";
@@ -68,6 +73,8 @@ export interface CliDependencies {
     onAbort: () => void;
   }) => Promise<PiTuiHandle>;
   signalHandlers?: SignalHandlers;
+  extensions?: readonly ExtensionFactory[];
+  extensionHostOptions?: Omit<RuntimeExtensionHostOptions, "extensions">;
   stdout?: NodeJS.WritableStream;
   stderr?: NodeJS.WritableStream;
 }
@@ -261,6 +268,18 @@ export async function runCli(
     const application = (dependencies.createApp ?? createApp)({
       config,
       provider,
+      extensions: dependencies.extensions,
+      extensionHostOptions: {
+        ...dependencies.extensionHostOptions,
+        uiRequestSink:
+          dependencies.extensionHostOptions?.uiRequestSink ??
+          (!tui && parsed.json
+            ? async (request: CustomUIRequest) => {
+                writeJson(output, { type: "extension-ui-request", request });
+                return undefined;
+              }
+            : undefined),
+      },
       approvalPrompter: tui ?? new TerminalPrompter({ interactive }),
       uiEventSinkFactory: tui ? () => async (event) => tui?.consume(event) : undefined,
     });
