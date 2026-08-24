@@ -1,0 +1,256 @@
+import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+import { ExtensionHost } from "../../../src/pi-runtime/resources/extension-host.js";
+import { PromptRegistry } from "../../../src/pi-runtime/resources/prompts.js";
+import { ResourceLoader } from "../../../src/pi-runtime/resources/resource-loader.js";
+
+export type LessonLogger = (...values: unknown[]) => void;
+
+export interface ResourceExtensionExampleResult {
+  hostClosed: boolean;
+  fixtureRemoved: boolean;
+  cleanupEvents: string[];
+}
+
+export function printUsage(): void {
+  console.log(`S13 Resource and Extension Platform
+
+用法:
+  npm run s13 -- --help
+  npm run s13
+
+本章演示 ResourceLoader 的资源发现、信任边界和来源优先级，以及 ExtensionHost 的 hook、tool、command 与无 UI 降级。
+所有 fixture 都在临时目录中创建，执行过程不读取用户目录、不使用凭据、不访问网络。
+`);
+}
+
+export async function runResourceExtensionExample(
+  log: LessonLogger = console.log,
+): Promise<ResourceExtensionExampleResult> {
+  const fixtureRoot = await mkdtemp(join(tmpdir(), "my-learn-pi-s13-"));
+  const projectRoot = join(fixtureRoot, "project");
+  const globalRoot = join(fixtureRoot, "global");
+  const packageRoot = join(projectRoot, "package");
+  const unsafePackageRoot = join(projectRoot, "unsafe-package");
+  const cleanupEvents: string[] = [];
+  let hostClosed = false;
+  let fixtureRemoved = false;
+  const loader = new ResourceLoader();
+  const untrustedLoader = new ResourceLoader();
+  const host = new ExtensionHost({ trusted: true });
+
+  let failure: unknown;
+  let didFail = false;
+  try {
+    await createFixture({ globalRoot, projectRoot, packageRoot, unsafePackageRoot });
+
+    const trusted = await loader.discover({
+      cwd: projectRoot,
+      globalRoot,
+      projectRoot,
+      packageRoots: [packageRoot, unsafePackageRoot],
+      trust: { cwd: projectRoot, decision: "always" },
+      runtimeResources: [
+        {
+          close: () => {
+            cleanupEvents.push("runtime");
+          },
+        },
+      ],
+    });
+    const untrusted = await untrustedLoader.discover({
+      cwd: projectRoot,
+      globalRoot,
+      projectRoot,
+      packageRoots: [packageRoot],
+      trust: { cwd: projectRoot, decision: "never" },
+    });
+    const review = trusted.prompts.find((prompt) => prompt.name === "review");
+    const discoveredPrompts = trusted.prompts;
+    if (review === undefined) throw new Error("S13 review prompt was not discovered");
+    const promptExpander = new PromptRegistry({ cwd: projectRoot });
+    await promptExpander.discover(
+      [
+        { path: join(globalRoot, "prompts"), source: "global" },
+        { path: join(projectRoot, "prompts"), source: "project" },
+        { path: join(packageRoot, "prompts"), source: "package" },
+      ],
+      { cwd: projectRoot, decision: "always" },
+    );
+    const expanded = await promptExpander.expand("review", ["src/app.ts"]);
+    const expandedPackage = await promptExpander.expand("package", ["src/app.ts"]);
+
+    log(
+      "Resources: skills, prompts, settings, themes, packages",
+      `skills=${trusted.skills.map((skill) => skill.name).join(",")}`,
+      `prompts=${discoveredPrompts.map((prompt) => prompt.name).join(",")}`,
+      `packages=${trusted.packages.map((item) => item.name).join(",")}`,
+    );
+    log(`Prompt priority: review=${review.source}`);
+    log(`Expanded prompt: ${expanded.content.trim()}`);
+    log(`Package prompt: ${expandedPackage.content.trim()}`);
+    log(`Settings: model=${String(trusted.settings.model)}`);
+    log(
+      `Theme priority: base=${trusted.themes.find((theme) => theme.name === "base")?.source}`,
+    );
+    log(
+      `Blocked untrusted project skill: ${!untrusted.skills.some((skill) => skill.name === "project-only")}`,
+    );
+    log(
+      `Blocked untrusted project package: ${untrusted.packages.every(
+        (item) => item.name !== "fixture-package",
+      )}`,
+    );
+
+    await host.load({
+      name: "s13-fixture-extension",
+      setup: (api) => {
+        api.on("before_agent_start", () => ({
+          action: "transform",
+          payload: { marker: "transformed" },
+        }));
+        api.registerTool({
+          name: "fixture-tool",
+          description: "S13 local fixture tool",
+          parameters: { type: "object" },
+          execute: async () => "tool result",
+        });
+        api.registerCommand("fixture-command", async () => "command result");
+      },
+      close: () => {
+        cleanupEvents.push("extension");
+      },
+    });
+
+    const hook = await host.dispatch<{ marker?: string }>("before_agent_start", {});
+    const marker = hook.action === "continue" ? hook.payload.marker : hook.action;
+    const toolResult = await host.executeTool("fixture-tool", {});
+    const commandResult = await host.executeCommand("fixture-command");
+    const customUi = await host
+      .ui()
+      .custom({ id: "s13-custom-ui", title: "S13 custom UI" });
+    log(`Extension hook: before_agent_start=${marker}`);
+    log(`Extension tool: fixture-tool -> ${String(toolResult)}`);
+    log(`Extension command: fixture-command -> ${String(commandResult)}`);
+    log(`Custom UI: ${customUi === undefined ? "unavailable" : "available"}`);
+
+    await host.close("lesson-finished");
+    hostClosed = true;
+    await loader.close();
+  } catch (error: unknown) {
+    failure = error;
+    didFail = true;
+  } finally {
+    if (!hostClosed) await host.close("lesson-cleanup").catch(() => undefined);
+    await untrustedLoader.close().catch(() => undefined);
+    await loader.close().catch(() => undefined);
+    await rm(fixtureRoot, { recursive: true, force: true });
+    fixtureRemoved = !(await pathExists(fixtureRoot));
+  }
+
+  if (didFail) throw failure;
+  log(`Cleanup: host-closed=${hostClosed} fixture-removed=${fixtureRemoved}`);
+  return { hostClosed, fixtureRemoved, cleanupEvents };
+}
+
+async function createFixture(options: {
+  globalRoot: string;
+  projectRoot: string;
+  packageRoot: string;
+  unsafePackageRoot: string;
+}): Promise<void> {
+  await writeFixture(
+    options.globalRoot,
+    "skills/global-skill/SKILL.md",
+    "---\nname: global-skill\ndescription: Global S13 skill\n---\nGlobal skill body",
+  );
+  await writeFixture(
+    options.projectRoot,
+    "skills/project-only/SKILL.md",
+    "---\nname: project-only\ndescription: Project S13 skill\n---\nProject skill body",
+  );
+  await writeFixture(
+    options.globalRoot,
+    "prompts/review.md",
+    "---\nname: review\ndescription: Global review\n---\nglobal review for $1",
+  );
+  await writeFixture(
+    options.projectRoot,
+    "prompts/review.md",
+    "---\nname: review\ndescription: Project review\n---\nproject review for $1",
+  );
+  await writeFixture(
+    options.globalRoot,
+    "themes/base.json",
+    '{"name":"base","colors":{"text":"white"}}',
+  );
+  await writeFixture(
+    options.projectRoot,
+    "themes/base.json",
+    '{"name":"base","colors":{"text":"green"}}',
+  );
+  await writeFixture(
+    options.globalRoot,
+    "settings.json",
+    '{"model":"global","retries":1}',
+  );
+  await writeFixture(
+    options.projectRoot,
+    "settings.json",
+    '{"model":"project","retries":2}',
+  );
+  await writeFixture(
+    options.packageRoot,
+    "package.json",
+    JSON.stringify({
+      name: "fixture-package",
+      version: "1.0.0",
+      pi: { extensions: [], skills: [], prompts: ["./prompts"], themes: [] },
+    }),
+  );
+  await writeFixture(
+    options.packageRoot,
+    "prompts/package.md",
+    "---\nname: package\ndescription: Package prompt\n---\npackage prompt for $1",
+  );
+  await writeFixture(
+    options.unsafePackageRoot,
+    "package.json",
+    JSON.stringify({
+      name: "unsafe-package",
+      version: "1.0.0",
+      pi: { extensions: [], skills: [], prompts: ["../outside"], themes: [] },
+    }),
+  );
+}
+
+async function writeFixture(
+  root: string,
+  relativePath: string,
+  content: string,
+): Promise<void> {
+  const path = join(root, relativePath);
+  await mkdir(join(path, ".."), { recursive: true });
+  await writeFile(path, content, "utf8");
+}
+
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const isMainModule =
+  process.argv[1] !== undefined &&
+  pathToFileURL(process.argv[1]).href === import.meta.url;
+
+if (isMainModule) {
+  if (process.argv.includes("--help")) printUsage();
+  else await runResourceExtensionExample();
+}

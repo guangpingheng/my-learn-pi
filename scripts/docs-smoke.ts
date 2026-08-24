@@ -10,6 +10,7 @@ const CHAPTERS = Array.from(
   { length: 11 },
   (_, index) => `s${String(index + 1).padStart(2, "0")}`,
 );
+const RUNTIME_CHAPTERS = ["s12", "s13", "s14"] as const;
 
 const SECRET_PATTERNS = [
   /\b(?:OPENAI|ANTHROPIC|GEMINI|GOOGLE)_API_KEY[ \t]*=[ \t]*["']?(?!$|your(?:[-_ ]|$)|你的|replace(?:[-_ ]|$)|placeholder|<|\$\{)[^\s"'`]+/imu,
@@ -25,11 +26,15 @@ export interface DocsSmokeResult {
 }
 
 async function trackedFiles(root: string): Promise<string[]> {
-  const { stdout } = await execFileAsync("git", ["ls-files", "-z"], {
-    cwd: root,
-    maxBuffer: 4 * 1024 * 1024,
-    encoding: "utf8",
-  });
+  const { stdout } = await execFileAsync(
+    "git",
+    ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+    {
+      cwd: root,
+      maxBuffer: 4 * 1024 * 1024,
+      encoding: "utf8",
+    },
+  );
   return stdout.split("\0").filter(Boolean);
 }
 
@@ -69,6 +74,9 @@ export async function runDocsSmoke(root: string): Promise<DocsSmokeResult> {
     s01: "S01 deterministic example",
     s04: "S04 deterministic example",
     s11: "S11 deterministic example",
+    s12: "Trust:",
+    s13: "Cleanup: host-closed=true fixture-removed=true",
+    s14: "S14 deterministic example",
   };
   const files = await trackedFiles(root);
   const readmes = files.filter((path) =>
@@ -96,6 +104,30 @@ export async function runDocsSmoke(root: string): Promise<DocsSmokeResult> {
     await assertFile(join(chapterDirectory, "README.md"), failures);
   }
 
+  for (const chapter of RUNTIME_CHAPTERS) {
+    const matches = files.filter(
+      (path) =>
+        path.startsWith(`sessions/zh/${chapter}-`) &&
+        (path.endsWith("/main.ts") || path.endsWith("/README.md")),
+    );
+    if (matches.length === 0) {
+      if (chapter === "s14" && !scripts.has("s14")) continue;
+      failures.push(`expected one directory for ${chapter}`);
+      continue;
+    }
+    const chapterDirectories = new Set(
+      matches.map((path) => dirname(join(root, path))),
+    );
+    if (chapterDirectories.size !== 1) {
+      failures.push(`expected one directory for ${chapter}`);
+      continue;
+    }
+    const chapterDirectory = [...chapterDirectories][0];
+    if (chapterDirectory === undefined) continue;
+    await assertFile(join(chapterDirectory, "main.ts"), failures);
+    await assertFile(join(chapterDirectory, "README.md"), failures);
+  }
+
   let commandCount = 0;
   for (const path of readmes) {
     const content = await readFile(join(root, path), "utf8");
@@ -114,7 +146,10 @@ export async function runDocsSmoke(root: string): Promise<DocsSmokeResult> {
     assertNoSecret(await readFile(join(root, path), "utf8"), path, failures);
   }
 
+  const optionalExamples = new Set(["s14"]);
+
   for (const [script, marker] of Object.entries(chapterExamples)) {
+    if (!scripts.has(script) && optionalExamples.has(script)) continue;
     try {
       const result = await execFileAsync("npm", ["run", script], {
         cwd: root,
