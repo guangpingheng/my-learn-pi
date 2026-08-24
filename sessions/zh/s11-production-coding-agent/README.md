@@ -1,6 +1,6 @@
 # S11：生产导向 Coding Agent 核心
 
-本章把协议、工具、审批、会话、预算和 Pi TUI 组合成一个可运行的本地 Coding Agent。命令入口是 `projects/my-pi/src/cli.ts`，核心仍然通过 `ToolRegistry`、`ModelProvider` 和事件 sink 注入，不复制 Pi 源码。
+本章把协议、工具、审批、会话、预算和 Pi TUI 组合成一个可运行的本地 Coding Agent。命令入口是 `projects/my-pi/src/cli.ts`；lesson walkthrough 使用 `createRuntimeApp`、`ResourceLoader`、tree session、transport 和 `ToolExecutor` 的 public interfaces，不复制 Pi 源码。
 
 ## 本章目标
 
@@ -11,6 +11,7 @@
 - 在发布每个 `StreamEvent` 前先写入 JSONL 会话文件。
 - 把非零测试结果作为结构化诊断返回模型，执行有限次数的修复。
 - 用 TUI 或逐行 JSON 输出过程，并用明确的退出码结束任务。
+- 用临时 fixture 验证 `AGENTS.md`、`.pi/SYSTEM.md`、Skills、extension、trust、fork、compaction、JSON/RPC/SDK 和并行读取。
 
 ## 先确认 CLI
 
@@ -18,6 +19,7 @@
 npm run my-pi -- --help
 npm test -- projects/my-pi/test/cli.test.ts
 npm test -- projects/my-pi/test/coding-agent.test.ts
+npm run s11
 ```
 
 没有 API Key 的情况下，以上测试完全使用 fake provider 和临时工作区，不访问网络。配置错误退出码为 `2`，任务失败为 `1`，用户按 Ctrl-C 为 `130`，成功完成为 `0`。
@@ -152,12 +154,14 @@ npm run my-pi -- \
 
 ## Fake Provider 集成测试
 
-核心集成测试把模型响应和工具注册表替换为确定性的 fake 实现，验证发现、编辑、失败测试、修复、成功测试、会话持久化和最终 diff，而不需要网络：
+核心集成测试把模型响应和工具注册表替换为确定性的 fake 实现，验证发现、编辑、失败测试、修复、成功测试、会话持久化和最终 diff，而不需要网络。`npm run s11` 还会运行同一组 runtime interfaces 的临时 fixture walkthrough：
 
 ```bash
 npm test -- \
   projects/my-pi/test/cli.test.ts \
   projects/my-pi/test/coding-agent.test.ts
+
+npm run s11
 ```
 
 仓库测试和故意失败 fixture 要分开运行。仓库测试明确排除尚未修复的示例，并串行运行以避免资源受限环境中的超时噪声：
@@ -177,4 +181,4 @@ npm run fixture:test
 
 完成本章的真实 API 修复流程后，再次运行同一命令应通过；没有 API Key 时使用上面的 fake-provider 集成测试验证，不要把故意失败的 fixture 当作仓库回归测试。
 
-生产使用时仍应在应用层提供工作区守卫、审批、命令限制和独立进程沙箱；JSONL 会话、预算和 `full-auto` 都不是容器级安全边界。
+生产使用时仍应在应用层提供工作区守卫、审批、命令限制和独立进程沙箱；JSONL 会话、预算和 `full-auto` 都不是容器级安全边界。真实 provider、Pi TUI、MCP 和 Docker/OpenShell smoke 不属于默认 S11 命令；请使用 S14 README 中说明的手工边界。

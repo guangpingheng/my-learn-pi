@@ -5,6 +5,11 @@ import { basename, resolve } from "node:path";
 import type { StreamEvent } from "../../../../src/protocol/events.js";
 import type { Message } from "../../../../src/protocol/messages.js";
 import type { ApplicationEvent } from "../tui/events.js";
+import {
+  SessionManager as RuntimeSessionManager,
+  type CompactionAppendInput,
+} from "../../../../src/pi-runtime/session/session-manager.js";
+import type { CompactionEntry } from "../../../../src/pi-runtime/protocol/entries.js";
 
 export interface PersistedEvent {
   timestamp: string;
@@ -30,6 +35,7 @@ export interface SessionHandle {
 export interface SessionManagerOptions {
   root: string;
   now?: () => string;
+  cwd?: string;
 }
 
 type SessionRecord =
@@ -62,9 +68,28 @@ function isMessage(value: unknown): value is Message {
 
 export class SessionManager {
   private readonly now: () => string;
+  private readonly runtimeSessions = new Map<string, RuntimeSessionManager>();
 
   public constructor(private readonly options: SessionManagerOptions) {
     this.now = options.now ?? (() => new Date().toISOString());
+  }
+
+  public runtime(id = "runtime"): RuntimeSessionManager {
+    const existing = this.runtimeSessions.get(id);
+    if (existing) return existing;
+    const session = RuntimeSessionManager.inMemory(this.options.cwd ?? process.cwd(), {
+      id,
+    });
+    this.runtimeSessions.set(id, session);
+    return session;
+  }
+
+  public forkRuntime(id: string, entryId?: string): RuntimeSessionManager {
+    return this.runtime(id).createBranchedSession(entryId);
+  }
+
+  public compactRuntime(id: string, input: CompactionAppendInput): CompactionEntry {
+    return this.runtime(id).appendCompaction(input);
   }
 
   public async startOrResume(id?: string): Promise<SessionHandle> {

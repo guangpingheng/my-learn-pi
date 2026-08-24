@@ -1,22 +1,246 @@
-import { pathToFileURL } from "node:url";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
 import type { ModelProvider } from "../../../src/llm/provider.js";
 import type { StreamEvent } from "../../../src/protocol/events.js";
-import { createApp } from "../../../projects/my-pi/src/app.js";
+import { CompactionManager } from "../../../src/pi-runtime/context/compaction.js";
+import { RpcServer } from "../../../src/pi-runtime/transport/rpc-server.js";
+import { createAgentSession } from "../../../src/pi-runtime/transport/sdk.js";
+import { createRuntimeApp } from "../../../projects/my-pi/src/app.js";
 import { resolveConfig } from "../../../projects/my-pi/src/config/config.js";
+
+export type LessonLogger = (...values: unknown[]) => void;
+
+export interface ProductionExampleResult {
+  trustedSkills: number;
+  blockedSkills: number;
+  forkChildren: number;
+  retainedTail: string;
+  jsonEvents: number;
+  rpcResponses: number;
+  parallelReads: string[];
+  usageEvents: number;
+  auditEvents: number;
+}
+
+class DeterministicProvider implements ModelProvider {
+  public async *stream(): AsyncIterable<StreamEvent> {
+    yield { type: "text-delta", text: "S11 deterministic response" };
+    yield { type: "usage", inputTokens: 8, outputTokens: 4 };
+    yield { type: "done", reason: "stop" };
+  }
+}
 
 export function printUsage(): void {
   console.log(`S11 Production-Oriented Coding Agent
 
 用法:
   npm run s11 -- --help
+  npm run s11
 
-本章展示 projects/my-pi 的生产导向核心：配置解析、会话事件持久化、
-计划上下文、有限任务循环、工具注册边界、测试反馈修复和结构化总结。
-最终工具、审批和 TUI 组合在 Task 13 注入，不在本章隐藏实现。
+本章使用 createRuntimeApp 组合 public Runtime interfaces，演示配置、context files、
+Skills、resource trust、tree session、compaction recovery、extension、JSON/RPC/SDK、
+parallel read tools，以及最终 diff/usage/audit 摘要。fixture、provider 和 transport
+均为离线确定性实现，不使用 MCP、sub-agent 或 plan mode。
 `);
+}
+
+export async function runProductionExample(
+  log: LessonLogger = console.log,
+): Promise<ProductionExampleResult> {
+  const workspaceRoot = await mkdtemp(join(tmpdir(), "my-pi-s11-workspace-"));
+  const homeRoot = await mkdtemp(join(tmpdir(), "my-pi-s11-home-"));
+  const sessionRoot = await mkdtemp(join(tmpdir(), "my-pi-s11-sessions-"));
+  await createFixture(workspaceRoot, homeRoot);
+
+  const app = await createRuntimeApp({
+    config: resolveConfig([
+      "--workspace",
+      workspaceRoot,
+      "--session-root",
+      sessionRoot,
+      "--model",
+      "s11-fixture-model",
+    ]),
+    provider: new DeterministicProvider(),
+    extensions: [
+      {
+        name: "ask-question",
+        setup: (api) => {
+          api.registerCommand(
+            "ask-question",
+            async (args) => `answer:${args || "empty"}`,
+          );
+        },
+      },
+    ],
+    resourceOptions: {
+      globalRoot: join(homeRoot, ".pi", "agent"),
+      projectRoot: workspaceRoot,
+      trust: { cwd: workspaceRoot, decision: "never" },
+    },
+    contextOptions: {
+      homeDir: homeRoot,
+      trust: { cwd: workspaceRoot, decision: "always" },
+    },
+  });
+
+  try {
+    log("S11 deterministic example");
+    const blockedSkills = app.resourceLoader.getIndex()?.skills.length ?? 0;
+    const trustedIndex = await app.resourceLoader.reload({
+      cwd: workspaceRoot,
+      globalRoot: join(homeRoot, ".pi", "agent"),
+      projectRoot: workspaceRoot,
+      trust: { cwd: workspaceRoot, decision: "always" },
+    });
+    const answer = await app.extensionHost.executeCommand<string>(
+      "ask-question",
+      "trust",
+    );
+    const session = app.sessionManager.runtime("s11-tree");
+    const root = session.appendMessage({
+      role: "user",
+      content: "root request",
+      timestamp: 1,
+    });
+    const child = session.appendMessage({
+      role: "user",
+      content: "first branch",
+      timestamp: 2,
+    });
+    session.branch(root);
+    session.appendMessage({ role: "user", content: "second branch", timestamp: 3 });
+    const branchChildren = session.getChildren(root).length;
+    new CompactionManager(session).compact(
+      {
+        summary: "S11 retained summary",
+        firstKeptEntryId: root,
+        tokensBefore: 20,
+        retainedTail: [{ role: "user", content: "retained tail", timestamp: 4 }],
+      },
+      { id: "s11-compaction", timestamp: "2026-01-01T00:00:00.000Z" },
+    );
+    let retainedTail = "missing";
+    for (const message of session.buildSessionContext().messages) {
+      if (message.role === "user" && message.content === "retained tail") {
+        retainedTail = message.content;
+      }
+    }
+
+    const events: StreamEvent[] = [];
+    for await (const event of app.run("run the S11 fixture")) events.push(event);
+    const jsonLines: string[] = [];
+    const jsonEvents = events.filter(
+      (event) => event.type === "text-delta" || event.type === "done",
+    );
+    for (const event of jsonEvents) {
+      app.jsonEventWriter.write(event);
+      jsonLines.push(event.type);
+    }
+    const sdk = await createAgentSession({
+      app,
+      sessionManager: app.sessionManager,
+      resourceLoader: app.resourceLoader,
+      workspaceRoot,
+      sessionRoot,
+      sessionId: "s11-transport",
+    });
+    const sdkEvents = await sdk.prompt("SDK request");
+    const rpc = new RpcServer({ session: sdk });
+    const rpcEvents = await collect(
+      rpc.handleLine(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "prompt",
+          params: { task: "RPC request" },
+        }),
+      ),
+    );
+    await sdk.close();
+
+    const parallelReads: string[] = [];
+    for await (const event of app.toolExecutor.executeBatch([
+      { id: "read-a", name: "read-a", kind: "read", execute: async () => "A" },
+      { id: "read-b", name: "read-b", kind: "read", execute: async () => "B" },
+    ])) {
+      if (event.type === "end" && event.status === "completed")
+        parallelReads.push(String(event.result));
+    }
+
+    const recovered = await (
+      await app.sessionManager.startOrResume("s11-transport")
+    ).recover();
+    const usageEvents = events.filter((event) => event.type === "usage").length;
+    const usage = events.find((event) => event.type === "usage");
+    log(
+      `Trust: blocked-skills=${blockedSkills} trusted-skills=${trustedIndex.skills.length}`,
+    );
+    log(`Resource extension: discovered=${trustedIndex.extensions.length}`);
+    log(`Extension command: ${answer}`);
+    log(
+      `Tree: children=${branchChildren} resumed-branch=${session.getBranch(child).length}`,
+    );
+    log(`Compaction: retained-tail=${retainedTail}`);
+    log(`JSON: events=${jsonEvents.length}`);
+    log(`SDK: events=${sdkEvents.length} RPC: responses=${rpcEvents.length}`);
+    log(`Parallel reads: ${parallelReads.join(",")}`);
+    log(
+      `Final diff: files=0 Usage: input=${usage?.type === "usage" ? usage.inputTokens : 0} output=${usage?.type === "usage" ? usage.outputTokens : 0} Audit: events=${recovered.auditEvents.length}`,
+    );
+    return {
+      trustedSkills: trustedIndex.skills.length,
+      blockedSkills,
+      forkChildren: branchChildren,
+      retainedTail,
+      jsonEvents: jsonLines.length,
+      rpcResponses: rpcEvents.length,
+      parallelReads,
+      usageEvents,
+      auditEvents: recovered.auditEvents.length,
+    };
+  } finally {
+    await app.close();
+    await rm(workspaceRoot, { recursive: true, force: true });
+    await rm(homeRoot, { recursive: true, force: true });
+    await rm(sessionRoot, { recursive: true, force: true });
+  }
+}
+
+async function createFixture(workspaceRoot: string, homeRoot: string): Promise<void> {
+  await mkdir(join(workspaceRoot, ".pi", "skills", "test-repair"), { recursive: true });
+  await mkdir(join(workspaceRoot, ".pi", "extensions"), { recursive: true });
+  await mkdir(join(homeRoot, ".pi", "agent"), { recursive: true });
+  await writeFile(join(workspaceRoot, "AGENTS.md"), "S11 project context\n", "utf8");
+  await writeFile(
+    join(workspaceRoot, ".pi", "SYSTEM.md"),
+    "S11 system context\n",
+    "utf8",
+  );
+  await writeFile(
+    join(workspaceRoot, ".pi", "skills", "test-repair", "SKILL.md"),
+    "---\nname: test-repair\ndescription: S11 test repair\n---\nRepair tests in bounded steps.\n",
+    "utf8",
+  );
+  await writeFile(
+    join(workspaceRoot, ".pi", "extensions", "ask-question.ts"),
+    "export const name = 'ask-question';\n",
+    "utf8",
+  );
+  await writeFile(
+    join(homeRoot, ".pi", "agent", "AGENTS.md"),
+    "S11 global context\n",
+    "utf8",
+  );
+}
+
+async function collect<T>(values: AsyncIterable<T>): Promise<T[]> {
+  const result: T[] = [];
+  for await (const value of values) result.push(value);
+  return result;
 }
 
 const isMainModule =
@@ -24,30 +248,6 @@ const isMainModule =
   pathToFileURL(process.argv[1]).href === import.meta.url;
 
 if (isMainModule) {
-  if (process.argv.includes("--help")) {
-    printUsage();
-  } else {
-    const workspace = await mkdtemp(join(tmpdir(), "my-learn-pi-s11-demo-"));
-    const sessions = await mkdtemp(join(tmpdir(), "my-learn-pi-s11-sessions-"));
-    try {
-      const provider: ModelProvider = {
-        async *stream(): AsyncIterable<StreamEvent> {
-          yield { type: "text-delta", text: "S11 deterministic example" };
-          yield { type: "done", reason: "stop" };
-        },
-      };
-      const app = createApp({
-        config: resolveConfig(["--workspace", workspace, "--session-root", sessions]),
-        provider,
-      });
-      for await (const event of app.run("run deterministic example")) {
-        if (event.type === "text-delta" && !event.text.startsWith("{")) {
-          process.stdout.write(`${event.text}\n`);
-        }
-      }
-    } finally {
-      await rm(workspace, { recursive: true, force: true });
-      await rm(sessions, { recursive: true, force: true });
-    }
-  }
+  if (process.argv.includes("--help")) printUsage();
+  else await runProductionExample();
 }

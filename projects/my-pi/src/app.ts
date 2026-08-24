@@ -39,6 +39,31 @@ import {
 import { TerminalPrompter } from "./approvals/terminal-prompter.js";
 import { createFinalToolRegistry } from "./tools/tool-registry.js";
 import { SnapshotStore } from "./workspace/snapshots.js";
+import {
+  ContextFileLoader,
+  type ContextFileLoaderOptions,
+} from "../../../src/pi-runtime/context/context-files.js";
+import type {
+  AuthStore,
+  AuthStoreOptions,
+} from "../../../src/pi-runtime/providers/auth-store.js";
+import {
+  ModelRegistry,
+  type ModelRegistry as RuntimeModelRegistry,
+} from "../../../src/pi-runtime/providers/model-registry.js";
+import {
+  ProviderRegistry,
+  type ProviderRegistry as RuntimeProviderRegistry,
+} from "../../../src/pi-runtime/providers/provider-registry.js";
+import {
+  ResourceLoader,
+  type ResourceLoaderOptions,
+} from "../../../src/pi-runtime/resources/resource-loader.js";
+import {
+  JsonEventWriter,
+  type JsonEventSink,
+} from "../../../src/pi-runtime/transport/json-events.js";
+import { ToolExecutor } from "../../../src/pi-runtime/tools/executor.js";
 
 export interface CreateAppOptions {
   config: AppConfig;
@@ -73,10 +98,35 @@ export interface MyPiApp {
   readonly agent: CodingAgent;
   readonly sessionManager: SessionManager;
   readonly extensions?: ExtensionApplicationBridge;
+  readonly runtimeExtensionHost?: RuntimeExtensionHost;
   run(
     task: string,
     options?: Parameters<CodingAgent["run"]>[1],
   ): ReturnType<CodingAgent["run"]>;
+}
+
+export interface CreateRuntimeAppOptions extends Omit<CreateAppOptions, "provider"> {
+  provider?: ModelProvider;
+  providerId?: string;
+  modelRegistry?: RuntimeModelRegistry;
+  providerRegistry?: RuntimeProviderRegistry;
+  auth?: AuthStore | AuthStoreOptions;
+  resourceLoader?: ResourceLoader;
+  resourceOptions?: ResourceLoaderOptions;
+  contextLoader?: ContextFileLoader;
+  contextOptions?: ContextFileLoaderOptions;
+  toolExecutor?: ToolExecutor;
+  jsonSink?: JsonEventSink;
+}
+
+export interface RuntimeApp extends MyPiApp {
+  readonly resourceLoader: ResourceLoader;
+  readonly providerRegistry: RuntimeProviderRegistry;
+  readonly extensionHost: RuntimeExtensionHost;
+  readonly toolExecutor: ToolExecutor;
+  readonly runtimeSessionManager: ReturnType<SessionManager["runtime"]>;
+  readonly jsonEventWriter: JsonEventWriter;
+  close(): Promise<void>;
 }
 
 export function createApp(options: CreateAppOptions): MyPiApp {
@@ -176,6 +226,7 @@ export function createApp(options: CreateAppOptions): MyPiApp {
     agent,
     sessionManager,
     extensions: extensionBridge,
+    runtimeExtensionHost: runtimeHost,
     run: (task, runOptions) => agent.run(task, runOptions),
   };
 
@@ -184,6 +235,109 @@ export function createApp(options: CreateAppOptions): MyPiApp {
     const session = await currentSession;
     await session?.appendAudit(entry as unknown as ApplicationEvent);
   }
+}
+
+export async function createRuntimeApp(
+  options: CreateRuntimeAppOptions,
+): Promise<RuntimeApp> {
+  const resourceLoader =
+    options.resourceLoader ??
+    new ResourceLoader({
+      cwd: options.config.workspaceRoot,
+      ...options.resourceOptions,
+    });
+  if (resourceLoader.getIndex() === undefined) {
+    await resourceLoader.discover({
+      cwd: options.config.workspaceRoot,
+      ...options.resourceOptions,
+    });
+  }
+
+  const modelRegistry = options.modelRegistry ?? new ModelRegistry();
+  const providerRegistry =
+    options.providerRegistry ?? new ProviderRegistry(modelRegistry, options.auth);
+  const providerId = options.providerId ?? "runtime";
+  let provider = options.provider;
+  if (provider !== undefined && providerRegistry.get(providerId) === undefined) {
+    if (
+      modelRegistry.select({ provider: providerId, id: options.config.model }) ===
+      undefined
+    ) {
+      modelRegistry.register({
+        provider: providerId,
+        id: options.config.model,
+        capabilities: {
+          inputTypes: ["text"],
+          toolCalling: true,
+          thinking: false,
+          contextWindow: options.config.contextBudgetTokens,
+          maxTokens: options.config.contextBudgetTokens,
+          pricing: {},
+        },
+      });
+    }
+    providerRegistry.register({
+      id: providerId,
+      requiresAuth: false,
+      adapter: {
+        protocol: "runtime-direct",
+        create: () => provider!,
+      },
+    });
+  }
+  if (provider === undefined) {
+    const resolved = await providerRegistry.resolveRequest({
+      provider: providerId,
+      model: options.config.model,
+      request: { messages: [] },
+    });
+    provider = resolved.modelProvider;
+  }
+
+  const sessionManager =
+    options.sessionManager ??
+    new SessionManager({
+      root: options.config.sessionRoot,
+      cwd: options.config.workspaceRoot,
+    });
+  const contextLoader =
+    options.contextLoader ?? new ContextFileLoader(options.contextOptions);
+  const toolExecutor = options.toolExecutor ?? new ToolExecutor();
+  const registry =
+    options.registry ?? createFinalToolRegistry(options.config.workspaceRoot);
+  const planner =
+    options.planner ??
+    new Planner({
+      allowedTools: () => registry.schemas(),
+      contextFileLoader: contextLoader,
+      skillSources: () => resourceLoader.getIndex()?.skills ?? [],
+    });
+  const application = createApp({
+    ...options,
+    config: options.config,
+    provider,
+    planner,
+    sessionManager,
+    registry,
+  });
+  const extensionHost =
+    application.runtimeExtensionHost ??
+    new RuntimeExtensionHost({ ...options.extensionHostOptions });
+  const jsonEventWriter = new JsonEventWriter({ sink: options.jsonSink });
+
+  return {
+    ...application,
+    resourceLoader,
+    providerRegistry,
+    extensionHost,
+    toolExecutor,
+    runtimeSessionManager: sessionManager.runtime("runtime"),
+    jsonEventWriter,
+    close: async () => {
+      await extensionHost.close("runtime-app-closed");
+      await resourceLoader.close();
+    },
+  };
 }
 
 class ExtensionToolRegistry implements ToolRegistry {
