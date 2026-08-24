@@ -114,7 +114,8 @@ explicit no-push instruction was followed.
 
 ## Commit Hash
 
-Pending the report commit; this section is updated immediately after commit.
+- `2b7dd4e2dfc99698a10e7a71d7c41edefea4bc5e` (`docs: record task 13 release audit`).
+- A follow-up commit records this hash in the report itself.
 
 ## Concerns
 
