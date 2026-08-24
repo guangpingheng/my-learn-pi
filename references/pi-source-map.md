@@ -15,6 +15,9 @@
 | S06、S11 | `pi-coding-agent` | [`packages/coding-agent`](https://github.com/earendil-works/pi/tree/main/packages/coding-agent) | Coding Agent 的工具、工作区、审批和应用编排 |
 | S08 | 无官方依赖 | 本仓库原创 `MinimalTerminal` | 用最小实现理解事件到终端输出的转换 |
 | S09、S11 | `pi-tui` | [`packages/tui`](https://github.com/earendil-works/pi/tree/v0.84.2/packages/tui) | 组件树、终端生命周期、输入焦点和差分渲染 |
+| S12 | `pi-agent-core` / `pi-coding-agent` 概念边界 | [`packages/agent`](https://github.com/earendil-works/pi/tree/main/packages/agent)、[`packages/coding-agent`](https://github.com/earendil-works/pi/tree/main/packages/coding-agent) | `ContextFileLoader`、`SkillRegistry`、`TrustStore`；上游没有与教学 API 一一对应的兼容承诺 |
+| S13 | `pi-coding-agent` 概念边界 | [`packages/coding-agent`](https://github.com/earendil-works/pi/tree/main/packages/coding-agent) | `ResourceLoader`、`ExtensionHost` 和 package trust 是本仓库 teaching Runtime 的小型实现 |
+| S14 | `pi-agent-core` / `pi-ai` / `pi-coding-agent` 概念边界 | [`packages/agent`](https://github.com/earendil-works/pi/tree/main/packages/agent)、[`packages/ai`](https://github.com/earendil-works/pi/tree/main/packages/ai)、[`packages/coding-agent`](https://github.com/earendil-works/pi/tree/main/packages/coding-agent) | `RuntimeApp`、Provider/transport、fake MCP 和 container policy adapter 的组合；不是 upstream Pi integration surface |
 
 这里的 package 名称是 Pi 生态的概念索引，不代表本仓库直接依赖所有
 package。仓库只固定安装 `@earendil-works/pi-tui@0.84.2`，其余章节通过
@@ -31,6 +34,9 @@ package。仓库只固定安装 `@earendil-works/pi-tui@0.84.2`，其余章节�
 | S07、S10 | extension、error、retry 和 cancellation 如何不污染核心 loop？ |
 | S08、S09 | UI 如何消费稳定事件，而不是接管 Agent 状态机？ |
 | S11 | application composition 如何把这些边界组合成可操作的本地工具？ |
+| S12 | context files、Skills 和 Project Trust 如何在不扩大核心 loop 的情况下进入 Runtime？ |
+| S13 | ResourceLoader、ExtensionHost 和 package 优先级如何共享 trust 与 cleanup 边界？ |
+| S14 | ProviderRegistry、UsageTracker、JSON/RPC/SDK transport 和外部 adapter 如何共享 RuntimeApp？ |
 
 本仓库 S09 使用 `@earendil-works/pi-tui@0.84.2`。包的 `package.json` 声明：
 
@@ -74,5 +80,23 @@ sessions/zh/s09-pi-tui-events/pi-tui-adapter.ts
 - 测试通过 mock `@earendil-works/pi-tui` 模块验证边界，不启动真实 stdin/raw mode。
 - 如果官方组件或渲染器改变，影响面首先被限制在 chapter-local adapter。
 - S11 可以复用同一个概念边界，但最终应用应在自己的 adapter 文件中组合审批和 diff 组件。
+
+## S12-S14 Runtime Boundaries
+
+S12-S14 的 `src/pi-runtime` 是本仓库的 teaching Runtime，不是 upstream Pi
+Runtime，也不声称实现 upstream 的全部资源或应用协议。下面的 Pi source path
+只用于按 package 边界阅读源码：
+
+| Teaching API / capability | Pi source path | Status | Difference and security boundary |
+| --- | --- | --- | --- |
+| `ContextFileLoader`、`SkillRegistry`、`TrustStore` | [`packages/agent`](https://github.com/earendil-works/pi/tree/main/packages/agent)、[`packages/coding-agent`](https://github.com/earendil-works/pi/tree/main/packages/coding-agent) | covered | 教学实现固定发现顺序和 `ask/always/never` 语义；项目 trust 是应用层过滤，不是 OS sandbox。 |
+| `ResourceLoader`、`ExtensionHost` | [`packages/coding-agent`](https://github.com/earendil-works/pi/tree/main/packages/coding-agent) | covered | 教学平台支持 resources、hooks、tools、commands 和无 UI fallback；不执行不受信任 package，不模拟真实 installer/process 隔离。 |
+| `ProviderRegistry`、`UsageTracker`、JSON/RPC/SDK transport | [`packages/ai`](https://github.com/earendil-works/pi/tree/main/packages/ai)、[`packages/agent`](https://github.com/earendil-works/pi/tree/main/packages/agent) | covered | S14 默认是离线 fake provider 和合成内存 profile；real provider smoke 必须 manual，不读外部凭据的默认命令不会访问网络。 |
+| `FakeMcpAdapter`、container policy argv | No core source path; external adapter boundary | partial | core Agent Loop 不使用 MCP、sub-agent 或 plan mode；Docker/OpenShell 只渲染 policy argv，真实 server/daemon smoke 是 manual。 |
+| `pi-tui` adapter | [`packages/tui`](https://github.com/earendil-works/pi/tree/v0.84.2/packages/tui) | partial/manual | S09/S11 的 chapter-local adapter 只验证 pinned public surface；真实 TUI raw mode 需要交互式 terminal，不能由 docs smoke 代替。 |
+
+Package names and links are navigation aids. Paths outside the pinned TUI
+release must be checked against the target upstream release; they are not
+stable API claims.
 
 这份 map 是导航，不是 Pi 源码复制。教程只实现事件协议到组件更新的原创翻译逻辑。

@@ -1,11 +1,12 @@
 # my-learn-pi：从零学习 Pi Coding Agent
 
-`my-learn-pi` 是一个独立的 TypeScript 学习仓库，用 11 个可运行章节从
-零搭建本地 Coding Agent：先理解 Agent Loop 和模型协议，再逐步加入工具、
-会话、上下文、扩展、TUI、可靠性、审批和工作区安全，最后组合成 S11。
+`my-learn-pi` 是一个独立的 TypeScript 学习仓库，用 14 个可运行章节从
+零搭建本地 Coding Agent：S01-S11 先建立线性 Agent 教学，再由 S12-S14
+加入兼容性的 teaching Runtime、资源与扩展平台，以及最终 Integration Runtime。
 
-本项目不是 Pi 官方代码，也不是 OpenClaw 或 claw0 的实现。所有教学代码
-都是原创，只借鉴公开的架构边界和渐进式教学方式。
+本项目不是 Pi 官方代码，也不是 OpenClaw 或 claw0 的实现。`src/pi-runtime`
+是本仓库原创的 teaching Runtime，不等于 upstream Pi Runtime；这里只借鉴公开
+的架构边界和渐进式教学方式，不复制上游源码。
 
 ## 快速开始
 
@@ -68,10 +69,45 @@ OpenAI-compatible provider / FakeProvider
 | S09 | Pi TUI 事件适配 | `npm run s09 -- --help` |
 | S10 | retry、timeout、budget、lane | `npm run s10 -- --help` |
 | S11 | 生产导向 Coding Agent | `npm run s11 -- --help` |
+| S12 | Runtime compatibility：context、skills、Project Trust | `npm run s12 -- --help` |
+| S13 | ResourceLoader 与 ExtensionHost 平台 | `npm run s13 -- --help` |
+| S14 | RuntimeApp、transport 与 adapter 集成 | `npm run s14 -- --help` |
 
 命令去掉 `--help` 后会运行对应的确定性章节示例。章节测试位于
-`test/s01-...test.ts` 到 `test/s10-...test.ts`，S11 集成测试位于
-`projects/my-pi/test`。
+`test/s01-...test.ts` 到 `test/s14-...test.ts`；S11 和 S14 集成测试也位于
+`projects/my-pi/test`。`npm run docs:smoke` 会执行 S12、S13、S14 的默认示例。
+
+## Capability Coverage Matrix
+
+状态值固定为 `covered`、`partial`、`manual`、`not-in-core`。`Teaching
+implementation` 说明本仓库实际实现，`Pi source path` 只是 upstream Pi 的
+导航链接，不表示代码共用；`Security boundary` 说明教学边界和安全限制。
+
+| Capability | Status | Teaching implementation | Pi source path | Difference / Security boundary |
+| --- | --- | --- | --- | --- |
+| Agent loop、tools、sessions、resume、context | covered | S01-S06、S12-S14；`SessionManager`、`ContextFileLoader` 和 JSONL `--resume` | [`packages/agent`](https://github.com/earendil-works/pi/tree/main/packages/agent)、[`packages/coding-agent`](https://github.com/earendil-works/pi/tree/main/packages/coding-agent) | 这是有界的 teaching contract；`resume` 只读取本仓库 session 格式，不承诺 upstream session 兼容。工作区守卫和审批是应用层检查。 |
+| Resources、Skills、settings、themes、Project Trust | covered | S12-S13；`ResourceLoader`、`SkillRegistry`、`TrustStore` | [`packages/coding-agent`](https://github.com/earendil-works/pi/tree/main/packages/coding-agent) | 只有 trust 允许时才加载 package 和 extension；这不是 OS sandbox，也不证明任意 package 安全。 |
+| Extension hooks、custom tools、commands、UI fallback | covered | S13 `ExtensionHost`，含确定性清理和无 UI 降级 | [`packages/coding-agent`](https://github.com/earendil-works/pi/tree/main/packages/coding-agent) | teaching API 有意更小；不执行不受信任的 extension，真实进程、timer 和 installer 隔离不在本章。 |
+| Provider registry、auth profiles、usage、redaction、JSON/RPC/SDK transport | covered | S14 `ProviderRegistry`、内存 synthetic profile、`UsageTracker`、`JsonEventWriter`、`RpcServer` 和 SDK subscription | [`packages/ai`](https://github.com/earendil-works/pi/tree/main/packages/ai)、[`packages/agent`](https://github.com/earendil-works/pi/tree/main/packages/agent) | 默认使用 offline fake provider；redaction 是防御性应用逻辑，不替代 secret management 或 upstream provider 保证。 |
+| OpenAI-compatible real provider | partial | S02/S11 实现 HTTP/SSE teaching boundary；S14 只使用 `offline` | [`packages/ai`](https://github.com/earendil-works/pi/tree/main/packages/ai) | 真实 provider 请求需要明确 API key、model、endpoint，只能 manual；不进入测试和 docs smoke。 |
+| Pi TUI integration | partial | S09/S11 使用固定版本的 chapter-local `pi-tui` adapter；测试 mock terminal lifecycle | [`packages/tui`](https://github.com/earendil-works/pi/tree/v0.84.2/packages/tui) | 交互式 raw-mode TUI smoke 只能 manual；teaching Runtime 不是完整 upstream Pi TUI 应用。 |
+| Real provider、TUI、Docker/OpenShell release smoke | manual | 由人工提供 provider、terminal、daemon、image 和隔离 workspace | [`packages/ai`](https://github.com/earendil-works/pi/tree/main/packages/ai)、[`packages/tui`](https://github.com/earendil-works/pi/tree/v0.84.2/packages/tui) | 这些检查需要人工凭据和宿主机设施。S14 只渲染 container policy argv，不启动 Docker/OpenShell，也不声称 OS sandbox。 |
+| MCP adapter | partial | S14 用命名空间检查的 `FakeMcpAdapter` 演示 discovery 和 call | 无 core source path；只有 external adapter boundary | core Agent Loop 不使用 MCP。真实 MCP server smoke 是 manual，必须显式连接并信任。 |
+| Sub-agents 与 plan mode | not-in-core | teaching Runtime 没有实现 | 本仓库没有 core source path | 这是有意排除的核心范围；不声称 S14 编排 sub-agent 或 plan。 |
+
+## Runtime And Smoke Boundaries
+
+S12、S13、S14 默认命令只在临时目录创建 fixture，并使用 fake 或 offline
+provider；不会读取 home 配置或外部凭据、访问网络、启动子进程、启动
+Docker/OpenShell，也不会进入交互式 TUI raw mode。`npm run docs:smoke` 会执行
+这三个默认命令，并检查输出 marker、命令引用、source map link、忽略的产物路径
+和 secret pattern。
+
+S14 的 `offline` provider 虽然设置为需要 auth，是为了演示 provider resolution；
+profile 只含合成的内存值。真实 provider smoke 只能 manual。S14 的 fake MCP 和
+container command 只演示 adapter 与 policy 边界，不是生产集成。S11 是
+production-oriented teaching composition，不是 production readiness 认证。凭据
+只能放在环境变量中，不能放入项目资源或提交的文档。
 
 ## OpenAI-Compatible 配置
 

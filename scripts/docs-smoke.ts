@@ -24,6 +24,7 @@ export interface DocsSmokeResult {
   chapterCount: number;
   commandCount: number;
   trackedFileCount: number;
+  defaultEntrypoints: string[];
 }
 
 async function trackedFiles(root: string): Promise<string[]> {
@@ -175,6 +176,7 @@ export async function runDocsSmoke(root: string): Promise<DocsSmokeResult> {
   }
 
   const optionalExamples = new Set(["s14"]);
+  const defaultEntrypoints = RUNTIME_CHAPTERS.filter((script) => scripts.has(script));
 
   for (const [script, marker] of Object.entries(chapterExamples)) {
     if (!scripts.has(script) && optionalExamples.has(script)) continue;
@@ -237,9 +239,10 @@ export async function runDocsSmoke(root: string): Promise<DocsSmokeResult> {
   }
 
   return {
-    chapterCount: CHAPTERS.length,
+    chapterCount: CHAPTERS.length + RUNTIME_CHAPTERS.length,
     commandCount,
     trackedFileCount: files.length,
+    defaultEntrypoints: [...defaultEntrypoints],
   };
 }
 

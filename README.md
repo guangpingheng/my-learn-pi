@@ -1,13 +1,16 @@
 # my-learn-pi
 
 `my-learn-pi` is an independent TypeScript learning repository for building a
-local coding agent from first principles. It follows eleven runnable chapters:
-the first chapters establish an agent loop and model protocol, while S11
-composes tools, sessions, approvals, resilience, and a Pi TUI adapter.
+local coding agent from first principles. It follows fourteen runnable
+chapters: S01-S11 build the linear agent lessons, while S12-S14 add a
+compatible teaching Runtime, a resource and extension platform, and the final
+integration runtime.
 
-This is a learning implementation, not official Pi code. It does not copy Pi
-or claw0 source code. The examples are deliberately small so that each
-boundary can be read, tested, and changed in isolation.
+This is a learning implementation, not official Pi code. The `src/pi-runtime`
+teaching Runtime is an original implementation with deliberately small
+boundaries; it is not the upstream Pi Runtime and it does not copy Pi or claw0
+source code. See the coverage matrix and source map before treating a concept
+as an upstream compatibility claim.
 
 ## Quick Start
 
@@ -71,10 +74,50 @@ interfaces. Every UI surface consumes the same `StreamEvent` protocol.
 | S09 | Pi TUI event adapter | `npm run s09 -- --help` |
 | S10 | Retry, timeout, budget, and lanes | `npm run s10 -- --help` |
 | S11 | Production-oriented coding agent | `npm run s11 -- --help` |
+| S12 | Runtime compatibility: context, skills, and Project Trust | `npm run s12 -- --help` |
+| S13 | ResourceLoader and ExtensionHost platform | `npm run s13 -- --help` |
+| S14 | Integrated RuntimeApp, transports, and adapters | `npm run s14 -- --help` |
 
 Run a chapter's deterministic example with the command without `--help`.
-Chapter tests are named `test/s01-...test.ts` through `test/s10-...test.ts`;
-S11 integration tests live under `projects/my-pi/test`.
+S12-S14 default examples are also run by `npm run docs:smoke`. Chapter tests are
+named `test/s01-...test.ts` through `test/s14-...test.ts`; S11 and S14
+integration tests also live under `projects/my-pi/test`.
+
+## Capability Coverage Matrix
+
+Status values are `covered`, `partial`, `manual`, and `not-in-core`. The
+`Teaching implementation` column describes this repository; `Pi source path`
+is a navigation link to upstream Pi, not a claim that the code is shared. The
+`Security boundary` column states what the lesson does and does not isolate.
+
+| Capability | Status | Teaching implementation | Pi source path | Difference / security boundary |
+| --- | --- | --- | --- | --- |
+| Agent loop, tools, sessions, resume, context | covered | S01-S06 and S12-S14; `SessionManager`, `ContextFileLoader`, and JSONL `--resume` | [`packages/agent`](https://github.com/earendil-works/pi/tree/main/packages/agent), [`packages/coding-agent`](https://github.com/earendil-works/pi/tree/main/packages/coding-agent) | Bounded teaching contracts; resume reads this repository's session format and is not upstream session compatibility. Workspace guards and approvals are application-layer checks. |
+| Resources, Skills, settings, themes, Project Trust | covered | S12-S13; `ResourceLoader`, `SkillRegistry`, and `TrustStore` | [`packages/coding-agent`](https://github.com/earendil-works/pi/tree/main/packages/coding-agent) | Package and extension loading is blocked until trust allows it. This is not an OS sandbox or a proof that arbitrary package code is safe. |
+| Extension hooks, custom tools, commands, and UI fallback | covered | S13 `ExtensionHost` with deterministic cleanup and no-UI degradation | [`packages/coding-agent`](https://github.com/earendil-works/pi/tree/main/packages/coding-agent) | The teaching API is intentionally smaller. Untrusted extensions are not executed; real process, timer, and installer isolation is outside the lesson. |
+| Provider registry, auth profiles, usage, redaction, JSON/RPC/SDK transport | covered | S14 `ProviderRegistry`, in-memory synthetic profile, `UsageTracker`, `JsonEventWriter`, `RpcServer`, and SDK subscription | [`packages/ai`](https://github.com/earendil-works/pi/tree/main/packages/ai), [`packages/agent`](https://github.com/earendil-works/pi/tree/main/packages/agent) | The default is an offline fake provider. Redaction is defensive application logic, not a replacement for secret management or an upstream provider guarantee. |
+| OpenAI-compatible real provider | partial | S02/S11 implement the HTTP/SSE teaching boundary; S14 uses `offline` only | [`packages/ai`](https://github.com/earendil-works/pi/tree/main/packages/ai) | Real provider requests require an explicit API key, model, and endpoint and are manual-only. They are excluded from tests and docs smoke. |
+| Pi TUI integration | partial | S09/S11 use a pinned chapter-local `pi-tui` adapter; tests mock terminal lifecycle | [`packages/tui`](https://github.com/earendil-works/pi/tree/v0.84.2/packages/tui) | Interactive raw-mode TUI smoke is manual-only. The teaching Runtime is not a full upstream Pi TUI application. |
+| Real provider, TUI, Docker/OpenShell release smoke | manual | External provider, terminal, daemon, image, and isolated workspace checks | [`packages/ai`](https://github.com/earendil-works/pi/tree/main/packages/ai), [`packages/tui`](https://github.com/earendil-works/pi/tree/v0.84.2/packages/tui) | These checks need human credentials and host infrastructure. S14 only renders container policy argv; it does not start Docker/OpenShell or claim OS sandboxing. |
+| MCP adapter | partial | S14 uses a namespace-checked `FakeMcpAdapter` for discovery and calls | No core source path; external adapter boundary only | The core Agent Loop does not use MCP. A real MCP server smoke is manual and must be explicitly connected and trusted. |
+| Sub-agents and plan mode | not-in-core | No teaching Runtime implementation | No core source path in this repository | They are intentionally outside the bounded core; no claim is made that S14 orchestrates sub-agents or plans. |
+
+## Runtime And Smoke Boundaries
+
+S12, S13, and S14 default commands create temporary fixtures and use fake or
+offline providers. They do not read home-directory configuration or external
+credentials, access the network, start a child process, start Docker/OpenShell,
+or enter interactive TUI raw mode. `npm run docs:smoke` executes those three
+defaults and validates their output markers, command references, source map
+links, ignored artifact paths, and secret patterns.
+
+The S14 `offline` provider is registered as auth-requiring so the lesson can
+exercise provider resolution, but its profile contains only synthetic
+in-memory values. A real provider smoke is manual-only. Likewise, S14's fake
+MCP and rendered container command demonstrate adapter and policy boundaries;
+they are not production integrations. S11 is production-oriented teaching
+composition, not a production readiness certification. Keep credentials in
+the environment, never in project resources or committed documentation.
 
 ## Model Configuration
 

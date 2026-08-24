@@ -16,6 +16,15 @@
 | fake provider | Fake provider | A deterministic in-memory model substitute used by tests and no-key chapter demonstrations. |
 | serial lane | 串行 lane | A FIFO queue that prevents concurrent side-effecting operations from racing while allowing separate lanes to progress independently. |
 | context budget | 上下文预算 | A deterministic limit for messages or estimated tokens before compaction or a typed refusal is required. |
+| teaching Runtime | 教学 Runtime | The original `src/pi-runtime` implementation in this repository. It is a learning contract, not the upstream Pi Runtime or a production security boundary. |
+| Project Trust | 项目信任 | The `ask`、`always`、`never` decision that controls whether project resources are visible; it is separate from tool approval. |
+| `ContextFileLoader` | 上下文文件加载器 | S12's deterministic loader for global and project context files; it does not imply compatibility with every upstream context convention. |
+| `ResourceLoader` | 资源加载器 | S13's priority-aware loader for Skills, prompts, settings, themes, and packages. Trust filters project resources before discovery or execution. |
+| `ExtensionHost` | 扩展宿主 | S13's teaching host for hooks, custom tools, commands, and optional UI; untrusted extensions are not executed. |
+| `ProviderRegistry` | provider 注册表 | S14's registry for model definitions, provider adapters, and auth resolution. The default lesson uses an offline provider and synthetic in-memory profile. |
+| resume | 恢复 | Reopening this repository's persisted JSONL session through `--resume`; it is not a claim of upstream Pi session-file compatibility. |
+| manual smoke | 手工冒烟 | A real-provider, interactive TUI, Docker/OpenShell, or external MCP check requiring human credentials or host infrastructure; it is outside deterministic docs smoke. |
+| not-in-core | 不在核心 | An intentional capability boundary. S14's core Agent Loop does not orchestrate MCP, sub-agents, or plan mode. |
 
 These definitions describe this repository's teaching contracts. They are not
 promises that every upstream runtime uses the same names or implementation.
