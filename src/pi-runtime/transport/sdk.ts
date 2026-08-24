@@ -1,10 +1,9 @@
-import { mkdtemp, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
 import type { ModelProvider } from "../../llm/provider.js";
 import type { StreamEvent } from "../../protocol/events.js";
+import type { Message } from "../../protocol/messages.js";
 import type { AppConfig } from "../../../projects/my-pi/src/config/config.js";
 import { resolveConfig } from "../../../projects/my-pi/src/config/config.js";
 import {
@@ -15,7 +14,9 @@ import {
 import {
   SessionManager,
   type SessionHandle,
+  type SessionState,
 } from "../../../projects/my-pi/src/session/session-manager.js";
+import type { ApplicationEvent } from "../../../projects/my-pi/src/tui/events.js";
 import type { ModelDefinition, ModelRegistry } from "../providers/model-registry.js";
 import {
   ResourceLoader,
@@ -72,15 +73,11 @@ export async function createAgentSession(
   const workspaceRoot = resolve(
     options.workspaceRoot ?? options.config?.workspaceRoot ?? process.cwd(),
   );
-  let ownedSessionRoot: string | undefined;
-  const sessionRoot = options.inMemory
-    ? await mkdtemp(`${tmpdir()}/pi-sdk-`)
-    : resolve(
-        options.sessionRoot ??
-          options.config?.sessionRoot ??
-          `${workspaceRoot}/.my-pi/sessions`,
-      );
-  if (options.inMemory) ownedSessionRoot = sessionRoot;
+  const sessionRoot = resolve(
+    options.sessionRoot ??
+      options.config?.sessionRoot ??
+      `${workspaceRoot}/.my-pi/sessions`,
+  );
 
   let config: AppConfig;
   try {
@@ -96,7 +93,7 @@ export async function createAgentSession(
       },
     );
   } catch (error) {
-    await disposeOnCreateFailure(undefined, ownedSessionRoot);
+    await disposeOnCreateFailure(undefined);
     throw error;
   }
   const resources =
@@ -106,13 +103,16 @@ export async function createAgentSession(
       await resources.discover({ cwd: workspaceRoot, ...options.resourceOptions });
     }
   } catch (error) {
-    await disposeOnCreateFailure(resources, ownedSessionRoot);
+    await disposeOnCreateFailure(resources);
     throw error;
   }
   const sessionManager =
-    options.sessionManager ?? new SessionManager({ root: sessionRoot });
+    options.sessionManager ??
+    (options.inMemory
+      ? new InMemorySessionManager()
+      : new SessionManager({ root: sessionRoot }));
   if (!options.app && !options.provider) {
-    await disposeOnCreateFailure(resources, ownedSessionRoot);
+    await disposeOnCreateFailure(resources);
     throw new TypeError("createAgentSession requires a provider or app");
   }
   let application: MyPiApp;
@@ -126,7 +126,7 @@ export async function createAgentSession(
         sessionManager,
       });
   } catch (error) {
-    await disposeOnCreateFailure(resources, ownedSessionRoot);
+    await disposeOnCreateFailure(resources);
     throw error;
   }
   const sessionId = options.sessionId ?? `sdk-${randomUUID()}`;
@@ -198,7 +198,7 @@ export async function createAgentSession(
         .catch(() => undefined)
         .then(async () => {
           listeners.clear();
-          await closeOwnedResources(resources, ownedSessionRoot);
+          await closeOwnedResources(resources);
         });
       return closePromise;
     },
@@ -250,25 +250,65 @@ function assertMessage(message: string): void {
     throw new TypeError("Prompt message must be a non-empty string");
 }
 
-async function closeOwnedResources(
-  resources: ResourceLoader,
-  sessionRoot: string | undefined,
-): Promise<void> {
+async function closeOwnedResources(resources: ResourceLoader): Promise<void> {
   await resources.close();
-  if (sessionRoot !== undefined)
-    await rm(sessionRoot, { recursive: true, force: true });
 }
 
 async function disposeOnCreateFailure(
   resources: ResourceLoader | undefined,
-  sessionRoot: string | undefined,
 ): Promise<void> {
-  try {
-    if (resources) await resources.close();
-  } finally {
-    if (sessionRoot !== undefined)
-      await rm(sessionRoot, { recursive: true, force: true });
-  }
+  if (resources) await resources.close();
 }
 
 export type { SessionHandle };
+
+class InMemorySessionManager extends SessionManager {
+  private readonly sessions = new Map<string, MemorySessionHandle>();
+
+  public constructor() {
+    super({ root: process.cwd() });
+  }
+
+  public override async startOrResume(id?: string): Promise<SessionHandle> {
+    const sessionId = id ?? `session-${randomUUID()}`;
+    let session = this.sessions.get(sessionId);
+    if (!session) {
+      session = new MemorySessionHandle(sessionId);
+      this.sessions.set(sessionId, session);
+    }
+    return session;
+  }
+}
+
+class MemorySessionHandle implements SessionHandle {
+  private readonly streamEvents: StreamEvent[] = [];
+  private readonly messages: Message[] = [];
+  private readonly auditEvents: ApplicationEvent[] = [];
+
+  public constructor(public readonly id: string) {}
+
+  public async append(event: StreamEvent): Promise<void> {
+    this.streamEvents.push(structuredClone(event));
+  }
+
+  public async appendMessage(message: Message): Promise<void> {
+    this.messages.push(structuredClone(message));
+  }
+
+  public async appendAudit(event: ApplicationEvent): Promise<void> {
+    this.auditEvents.push(structuredClone(event));
+  }
+
+  public async events(): Promise<StreamEvent[]> {
+    return structuredClone(this.streamEvents);
+  }
+
+  public async recover(): Promise<SessionState> {
+    return {
+      id: this.id,
+      events: structuredClone(this.streamEvents),
+      messages: structuredClone(this.messages),
+      auditEvents: structuredClone(this.auditEvents),
+    };
+  }
+}
