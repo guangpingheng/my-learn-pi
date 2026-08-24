@@ -261,6 +261,8 @@ export class ExtensionHost {
       }
       toolInput = callPayload.input;
       result = await tool.execute(toolInput, toolContext);
+      if (result === undefined)
+        throw new TypeError("Extension tool returned undefined");
       const resultEvent = await this.dispatch(
         "tool_result",
         { name, input: toolInput, result },
@@ -415,17 +417,56 @@ export class ExtensionHost {
     }
   }
 
-  private loadAll(extensions: readonly ExtensionFactory[]): Promise<void> {
-    let pending: Promise<void> | undefined;
-    for (const extension of extensions) {
-      if (pending) {
-        pending = pending.then(() => this.loadOne(extension));
-        continue;
+  private async loadAll(extensions: readonly ExtensionFactory[]): Promise<void> {
+    const transactionStart = this.loaded.length;
+    try {
+      let pending: Promise<void> | undefined;
+      for (const extension of extensions) {
+        if (pending) {
+          pending = pending.then(() => this.loadOne(extension));
+          continue;
+        }
+        const operation = this.loadOne(extension);
+        if (isPromiseLike(operation)) pending = operation;
       }
-      const operation = this.loadOne(extension);
-      if (isPromiseLike(operation)) pending = operation;
+      await pending;
+    } catch (error) {
+      await this.rollbackLoaded(transactionStart);
+      throw error;
     }
-    return pending ?? Promise.resolve();
+  }
+
+  private async rollbackLoaded(transactionStart: number): Promise<void> {
+    const extensions = this.loaded.splice(transactionStart);
+    for (const extension of extensions.reverse()) {
+      const cleanupResults = await Promise.allSettled(
+        [...extension.cleanups]
+          .reverse()
+          .map((cleanup) => Promise.resolve().then(cleanup)),
+      );
+      for (const result of cleanupResults) {
+        if (result.status === "rejected") {
+          await this.reportError({
+            type: "extension-error",
+            extension: extension.name,
+            hook: "close",
+            event: "close",
+            error: result.reason,
+          });
+        }
+      }
+      try {
+        await extension.close?.();
+      } catch (error) {
+        await this.reportError({
+          type: "extension-error",
+          extension: extension.name,
+          hook: "close",
+          event: "close",
+          error,
+        });
+      }
+    }
   }
 
   private loadOne(extension: ExtensionFactory): void | Promise<void> {

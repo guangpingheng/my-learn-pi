@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -223,6 +223,36 @@ describe("Task 6 extension API", () => {
     calls.length = 0;
     await host.dispatch("input", "after-reload");
     expect(calls).toEqual(["loaded-hook"]);
+  });
+
+  it("rolls back all extensions loaded in a failed load transaction", async () => {
+    const calls: string[] = [];
+    const host = new ExtensionHost({
+      extensions: [
+        {
+          name: "transaction-first",
+          setup: (api) => {
+            api.addCleanup(() => {
+              calls.push("first-cleanup");
+            });
+          },
+        },
+        {
+          name: "transaction-failed",
+          setup: (api) => {
+            api.addCleanup(() => {
+              calls.push("failed-cleanup");
+            });
+            throw new Error("transaction failed");
+          },
+        },
+      ],
+    });
+
+    await expect(host.dispatch("input", "value")).rejects.toThrow("transaction failed");
+    expect(calls).toEqual(["failed-cleanup", "first-cleanup"]);
+    await host.close("already-rolled-back");
+    expect(calls).toEqual(["failed-cleanup", "first-cleanup"]);
   });
 
   it("drains every cleanup after one cleanup fails and reports the failure", async () => {
@@ -452,6 +482,27 @@ describe("Task 6 extension API", () => {
 
     await expect(host.executeTool("throws-undefined", {})).rejects.toBeUndefined();
     expect(ended).toEqual([{ error: "undefined", result: undefined }]);
+  });
+
+  it("rejects a tool that returns undefined and still dispatches its end lifecycle", async () => {
+    const ended: Array<{ error?: string; result?: unknown }> = [];
+    const host = new ExtensionHost();
+    await host.load({
+      name: "undefined-result",
+      setup: (api) => {
+        api.registerTool(tool("returns-undefined", async () => undefined));
+        api.on("tool_execution_end", (payload) => {
+          ended.push({ error: String(payload.error), result: payload.result });
+        });
+      },
+    });
+
+    await expect(host.executeTool("returns-undefined", {})).rejects.toThrow(
+      "returned undefined",
+    );
+    expect(ended).toEqual([
+      { error: "Extension tool returned undefined", result: undefined },
+    ]);
   });
 
   it("scopes command aborts to one invocation and honors caller cancellation", async () => {
@@ -949,6 +1000,89 @@ describe("Task 6 extension API", () => {
     }
   });
 
+  it("retries transient extension-enabled provider failures and emits onRetry events", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "my-pi-extension-retry-workspace-"));
+    const sessions = await mkdtemp(join(tmpdir(), "my-pi-extension-retry-sessions-"));
+    let calls = 0;
+    const app = createApp({
+      config: resolveConfig(
+        ["--workspace", workspace, "--session-root", sessions],
+        {},
+        {},
+      ),
+      provider: {
+        async *stream(): AsyncIterable<StreamEvent> {
+          calls += 1;
+          if (calls === 1) {
+            const error = new Error("temporary network failure");
+            error.name = "NetworkError";
+            throw error;
+          }
+          yield { type: "done", reason: "stop" };
+        },
+      },
+      extensions: [
+        {
+          name: "retry-extension",
+          setup: () => undefined,
+        },
+      ],
+    });
+    try {
+      const events: StreamEvent[] = [];
+      for await (const event of app.run("retry", { sessionId: "retry" })) {
+        events.push(event);
+      }
+      expect(calls).toBe(2);
+      expect(events).toContainEqual(
+        expect.objectContaining({ type: "retry", attempt: 1 }),
+      );
+      expect(events.at(-1)).toEqual({ type: "done", reason: "completed" });
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+      await rm(sessions, { recursive: true, force: true });
+    }
+  });
+
+  it("clears incremental stream resources when provider operation throws synchronously", async () => {
+    vi.useFakeTimers();
+    const workspace = await mkdtemp(join(tmpdir(), "my-pi-extension-sync-workspace-"));
+    const sessions = await mkdtemp(join(tmpdir(), "my-pi-extension-sync-sessions-"));
+    const app = createApp({
+      config: resolveConfig(
+        ["--workspace", workspace, "--session-root", sessions],
+        {},
+        {},
+      ),
+      provider: {
+        stream: () => {
+          throw new Error("synchronous provider failure");
+        },
+      },
+      extensions: [
+        {
+          name: "sync-failure-extension",
+          setup: () => undefined,
+        },
+      ],
+    });
+    try {
+      const run = (async () => {
+        for await (const event of app.run("sync failure", {
+          sessionId: "sync-failure",
+        })) {
+          void event;
+        }
+      })();
+      await run;
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      await rm(workspace, { recursive: true, force: true });
+      await rm(sessions, { recursive: true, force: true });
+    }
+  });
+
   it("rejects extension tools that collide with built-in tools", async () => {
     const workspace = await mkdtemp(
       join(tmpdir(), "my-pi-extension-collision-workspace-"),
@@ -956,6 +1090,7 @@ describe("Task 6 extension API", () => {
     const sessions = await mkdtemp(
       join(tmpdir(), "my-pi-extension-collision-sessions-"),
     );
+    const cleanupCalls: string[] = [];
     const app = createApp({
       config: resolveConfig(
         ["--workspace", workspace, "--session-root", sessions],
@@ -968,6 +1103,14 @@ describe("Task 6 extension API", () => {
         },
       },
       extensions: [
+        {
+          name: "loaded-before-collision",
+          setup: (api) => {
+            api.addCleanup(() => {
+              cleanupCalls.push("loaded-before-collision");
+            });
+          },
+        },
         {
           name: "collision",
           setup: (api) => {
@@ -984,6 +1127,7 @@ describe("Task 6 extension API", () => {
           }
         })(),
       ).rejects.toThrow("collides with built-in tool: read_file");
+      expect(cleanupCalls).toEqual(["loaded-before-collision"]);
     } finally {
       await rm(workspace, { recursive: true, force: true });
       await rm(sessions, { recursive: true, force: true });

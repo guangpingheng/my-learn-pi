@@ -27,6 +27,11 @@ import { SessionManager, type SessionHandle } from "./session/session-manager.js
 import type { ApplicationEvent } from "./tui/events.js";
 import { ResiliencePolicy, type ResiliencePolicyOptions } from "./resilience/policy.js";
 import { OperationTimeoutError } from "./resilience/errors.js";
+import type { Sleep } from "../../../sessions/zh/s10-resilience/retry.js";
+import {
+  classifyError,
+  type AgentErrorKind,
+} from "../../../sessions/zh/s10-resilience/errors.js";
 import {
   ApprovalPolicy as FinalApprovalPolicy,
   type ApprovalPrompter,
@@ -287,8 +292,17 @@ class ExtensionModelProvider implements ModelProvider {
 }
 
 class IncrementalExtensionPolicy extends ResiliencePolicy {
+  private readonly incrementalMaxAttempts: number;
+  private readonly incrementalRetryBaseDelayMs: number;
+  private readonly incrementalRetryMaxDelayMs: number;
+  private readonly incrementalSleep: Sleep | undefined;
+
   public constructor(options: ResiliencePolicyOptions) {
     super(options);
+    this.incrementalMaxAttempts = options.maxAttempts ?? 3;
+    this.incrementalRetryBaseDelayMs = options.retryBaseDelayMs ?? 0;
+    this.incrementalRetryMaxDelayMs = options.retryMaxDelayMs ?? 1_000;
+    this.incrementalSleep = options.sleep;
   }
 
   public async *stream<T>(
@@ -296,7 +310,6 @@ class IncrementalExtensionPolicy extends ResiliencePolicy {
     callerSignal?: AbortSignal,
     onRetry?: (event: StreamEvent) => void,
   ): AsyncIterable<T> {
-    void onRetry;
     if (callerSignal?.aborted) throw callerSignal.reason;
     const controller = new AbortController();
     let rejectCaller!: (error: unknown) => void;
@@ -322,22 +335,98 @@ class IncrementalExtensionPolicy extends ResiliencePolicy {
         rejectTimeout(error);
       }, this.timeoutMs);
     }
-    const iterator = operation(controller.signal)[Symbol.asyncIterator]();
     try {
-      while (true) {
-        const next = iterator.next();
-        void next.catch(() => undefined);
-        const result = await Promise.race([next, timeoutPromise, callerAbortPromise]);
-        if (result.done) return;
-        yield result.value;
+      for (let attempt = 1; attempt <= this.incrementalMaxAttempts; attempt += 1) {
+        let iterator: AsyncIterator<T> | undefined;
+        let yielded = false;
+        try {
+          iterator = operation(controller.signal)[Symbol.asyncIterator]();
+          while (true) {
+            const next = iterator.next();
+            void next.catch(() => undefined);
+            const result = await Promise.race([
+              next,
+              timeoutPromise,
+              callerAbortPromise,
+            ]);
+            if (result.done) return;
+            yielded = true;
+            yield result.value;
+          }
+        } catch (error) {
+          const classified = classifyError(error);
+          if (
+            yielded ||
+            attempt >= this.incrementalMaxAttempts ||
+            controller.signal.aborted ||
+            !isRetryableExtensionError(classified.kind, classified.retryable)
+          ) {
+            throw classified;
+          }
+          const delayMs = Math.min(
+            this.incrementalRetryMaxDelayMs,
+            this.incrementalRetryBaseDelayMs * Math.pow(2, Math.min(attempt - 1, 30)),
+          );
+          onRetry?.({
+            type: "retry",
+            attempt,
+            maxAttempts: this.incrementalMaxAttempts,
+            delayMs,
+            errorKind: classified.kind,
+            message: classified.message,
+          });
+          await sleepForRetry(this.incrementalSleep, delayMs, controller.signal);
+        } finally {
+          const returnResult = iterator?.return?.();
+          if (returnResult) void Promise.resolve(returnResult).catch(() => undefined);
+        }
       }
     } finally {
-      const returnResult = iterator.return?.();
-      if (returnResult) void Promise.resolve(returnResult).catch(() => undefined);
       if (timeout) clearTimeout(timeout);
       callerSignal?.removeEventListener("abort", abortFromCaller);
     }
   }
+}
+
+function isRetryableExtensionError(kind: AgentErrorKind, retryable: boolean): boolean {
+  return retryable && (kind === "rate-limit" || kind === "transient-network");
+}
+
+async function sleepForRetry(
+  sleep: Sleep | undefined,
+  delayMs: number,
+  signal: AbortSignal,
+): Promise<void> {
+  if (signal.aborted) throw signal.reason;
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+    const cleanup = (): void => {
+      signal.removeEventListener("abort", onAbort);
+      if (timer) clearTimeout(timer);
+    };
+    const finish = (callback: () => void): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      callback();
+    };
+    const onAbort = (): void => {
+      finish(() => reject(signal.reason));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (sleep) {
+      Promise.resolve(sleep(delayMs, signal)).then(
+        () => finish(resolve),
+        (error: unknown) => finish(() => reject(error)),
+      );
+    } else if (delayMs === 0) {
+      finish(resolve);
+    } else {
+      timer = setTimeout(() => finish(resolve), delayMs);
+    }
+    if (signal.aborted) onAbort();
+  });
 }
 
 function createExtensionBridge(
