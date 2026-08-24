@@ -65,7 +65,7 @@ describe("S06 WorkspaceGuard", () => {
 
   it("rejects a symlink that resolves outside the workspace", async () => {
     const { root, outside } = await workspace();
-    await writeFile(join(outside, "secret.txt"), "secret", "utf8");
+    await writeFile(join(outside, "secret.txt"), "fixture-content", "utf8");
     await symlink(outside, join(root, "linked-outside"));
     const guard = new WorkspaceGuard(root);
 
@@ -76,8 +76,8 @@ describe("S06 WorkspaceGuard", () => {
 
   it("rejects environment and key material for reads and writes", async () => {
     const { root, context } = await workspace();
-    await writeFile(join(root, ".env"), "TOKEN=secret", "utf8");
-    await writeFile(join(root, "private.key"), "secret", "utf8");
+    await writeFile(join(root, ".env"), "TOKEN=fixture-value", "utf8");
+    await writeFile(join(root, "private.key"), "fixture-content", "utf8");
     const guard = new WorkspaceGuard(root);
 
     await expect(guard.assertReadable(".env")).rejects.toThrow(
