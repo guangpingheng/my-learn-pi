@@ -10,12 +10,15 @@ import type {
   ExtensionUIHandlers,
 } from "../../../src/pi-runtime/resources/extension-host.js";
 import { createApp, type CreateAppOptions, type MyPiApp } from "./app.js";
-import type { ApprovalMode, RunMode } from "./config/config.js";
+import type { ApprovalMode } from "./config/config.js";
 import { resolveConfig, type AppConfig } from "./config/config.js";
 import { TerminalPrompter } from "./approvals/terminal-prompter.js";
 import { PiTuiAdapter, type PiTuiHandle } from "./tui/pi-tui-adapter.js";
+import { RpcServer } from "../../../src/pi-runtime/transport/rpc-server.js";
+import { createAgentSession } from "../../../src/pi-runtime/transport/sdk.js";
 
-const modes = ["explain", "edit", "implement"] as const;
+const modes = ["explain", "edit", "implement", "json", "rpc"] as const;
+type CliMode = (typeof modes)[number];
 const approvals = ["safe", "auto-edit", "full-auto"] as const;
 const valueFlags = new Set([
   "--api-key",
@@ -44,7 +47,7 @@ export class CliArgumentError extends Error {
 export interface CliArguments {
   task?: string;
   resume?: string;
-  mode: RunMode;
+  mode: CliMode;
   approval: ApprovalMode;
   json: boolean;
   help: boolean;
@@ -78,6 +81,7 @@ export interface CliDependencies {
   extensionHostOptions?: Omit<RuntimeExtensionHostOptions, "extensions">;
   stdout?: NodeJS.WritableStream;
   stderr?: NodeJS.WritableStream;
+  input?: AsyncIterable<string | Uint8Array>;
 }
 
 function valueFor(
@@ -116,7 +120,7 @@ export function parseCliArgs(
   const configArgv: string[] = [];
   const taskParts: string[] = [];
   let resume: string | undefined;
-  let mode: RunMode = "explain";
+  let mode: CliMode = "explain";
   let approval: ApprovalMode = "safe";
   let json = false;
   let help = false;
@@ -139,9 +143,20 @@ export function parseCliArgs(
     if (valueFlags.has(flag)) {
       const parsed = valueFor(argv, index, flag);
       index = parsed.nextIndex;
-      configArgv.push(flag, parsed.value);
       if (flag === "--resume") resume = parsed.value;
-      if (flag === "--mode") mode = enumArgument(parsed.value, modes, "mode");
+      if (flag === "--mode") {
+        mode = enumArgument(parsed.value, modes, "mode");
+        if (mode === "json") {
+          json = true;
+          configArgv.push("--output", "json");
+        } else if (mode === "rpc") {
+          configArgv.push("--output", "text");
+        } else {
+          configArgv.push(flag, parsed.value);
+        }
+      } else {
+        configArgv.push(flag, parsed.value);
+      }
       if (flag === "--approval")
         approval = enumArgument(parsed.value, approvals, "approval");
       if (flag === "--workspace") workspaceRoot = parsed.value;
@@ -154,7 +169,7 @@ export function parseCliArgs(
   }
 
   const task = taskParts.join(" ").trim() || undefined;
-  if (!help && !task && !resume && !context.interactive) {
+  if (!help && !task && !resume && !context.interactive && mode !== "rpc") {
     throw new CliArgumentError("task is required unless --resume is provided");
   }
   return {
@@ -210,7 +225,7 @@ export async function runCli(
     if (parsed.help) {
       writeLine(
         output,
-        "Usage: my-pi [task] [--resume <session>] [--mode explain|edit|implement] [--approval safe|auto-edit|full-auto] [--json]",
+        "Usage: my-pi [task] [--resume <session>] [--mode explain|edit|implement|json|rpc] [--approval safe|auto-edit|full-auto] [--json]",
       );
       return 0;
     }
@@ -278,16 +293,53 @@ export async function runCli(
         },
         uiRequestSink:
           dependencies.extensionHostOptions?.uiRequestSink ??
-          (!tui && parsed.json
+          (!tui && (parsed.json || parsed.mode === "rpc")
             ? async (request: CustomUIRequest) => {
-                writeJson(output, { type: "extension-ui-request", request });
+                writeJson(
+                  output,
+                  parsed.mode === "rpc"
+                    ? {
+                        jsonrpc: "2.0",
+                        method: "extension-ui-request",
+                        params: { request },
+                      }
+                    : { type: "extension-ui-request", request },
+                );
                 return undefined;
               }
             : undefined),
       },
-      approvalPrompter: tui ?? new TerminalPrompter({ interactive }),
+      approvalPrompter:
+        tui ??
+        new TerminalPrompter({
+          interactive: interactive && !parsed.json && parsed.mode !== "rpc",
+        }),
       uiEventSinkFactory: tui ? () => async (event) => tui?.consume(event) : undefined,
     });
+    if (parsed.mode === "rpc") {
+      const session = await createAgentSession({
+        app: application,
+        workspaceRoot: config.workspaceRoot,
+        inMemory: true,
+      });
+      const rpcServer = new RpcServer({ session });
+      try {
+        for await (const line of strictLfLines(dependencies.input ?? stdin)) {
+          for await (const response of rpcServer.handleLine(line)) {
+            writeJson(output, response);
+          }
+        }
+      } catch (error) {
+        writeJson(output, {
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32600, message: errorMessage(error) },
+        });
+      } finally {
+        await session.close();
+      }
+      return 0;
+    }
     const repl = !parsed.task && interactive && !parsed.json;
     const sessionId = parsed.resume ?? (repl ? `repl-${Date.now()}` : undefined);
     let firstRound = true;
@@ -322,6 +374,25 @@ export async function runCli(
     signalHandlers.off("SIGINT", onAbort);
     tui?.close();
   }
+}
+
+async function* strictLfLines(
+  input: AsyncIterable<string | Uint8Array>,
+): AsyncIterable<string> {
+  let buffer = "";
+  const decoder = new TextDecoder();
+  for await (const chunk of input) {
+    buffer +=
+      typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
+    let newline = buffer.indexOf("\n");
+    while (newline >= 0) {
+      yield buffer.slice(0, newline);
+      buffer = buffer.slice(newline + 1);
+      newline = buffer.indexOf("\n");
+    }
+  }
+  buffer += decoder.decode();
+  if (buffer.length > 0) throw new Error("RPC input must end with LF");
 }
 
 function createTuiExtensionUi(tui: PiTuiHandle): ExtensionUIHandlers {
