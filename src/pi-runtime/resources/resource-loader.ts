@@ -6,6 +6,7 @@ import { dirname, resolve, join, basename } from "node:path";
 import { SkillRegistry, type SkillDescriptor, type SkillSearchPath } from "./skills.js";
 import {
   PromptRegistry,
+  type ExpandedPrompt,
   type PromptDescriptor,
   type PromptSearchPath,
 } from "./prompts.js";
@@ -118,6 +119,7 @@ export class ResourceLoader {
   private readonly defaults: ResourceLoaderOptions;
   private activeResources: CloseableResource[] = [];
   private current?: ResourceIndex;
+  private currentPromptRegistry?: PromptRegistry;
 
   constructor(options: ResourceLoaderOptions = {}) {
     this.defaults = { ...options };
@@ -128,6 +130,7 @@ export class ResourceLoader {
     const cwd = resolve(resolved.cwd ?? process.cwd());
     const trust = resolved.trust ?? "never";
     const diagnostics: ResourceDiagnostic[] = [];
+    this.currentPromptRegistry = undefined;
     const paths = await createSearchPaths(resolved);
 
     const index: ResourceIndex = {
@@ -160,6 +163,7 @@ export class ResourceLoader {
     }
     if (!resolved.disabled?.prompts) {
       const registry = new PromptRegistry({ cwd });
+      this.currentPromptRegistry = registry;
       index.prompts = await registry.discover(paths.prompts, trust);
       diagnostics.push(...promptDiagnostics(registry.diagnostics));
     }
@@ -213,6 +217,7 @@ export class ResourceLoader {
     const resources = this.activeResources;
     this.activeResources = [];
     this.current = undefined;
+    this.currentPromptRegistry = undefined;
     const results = await Promise.allSettled(
       resources.map((resource) => Promise.resolve().then(() => resource.close())),
     );
@@ -226,6 +231,16 @@ export class ResourceLoader {
 
   getIndex(): ResourceIndex | undefined {
     return this.current;
+  }
+
+  async expandPrompt(
+    name: string,
+    args: string | readonly string[] | Record<string, string> = [],
+  ): Promise<ExpandedPrompt> {
+    if (this.currentPromptRegistry === undefined) {
+      throw new Error("No prompt resources have been discovered");
+    }
+    return this.currentPromptRegistry.expand(name, args);
   }
 }
 

@@ -6,7 +6,7 @@
 - Project Trust 独立于 tool approval。`always` 显示项目资源，`never` 只保留安全的全局资源，不执行不受信任的 package 或 extension。
 - Prompt 使用 Markdown frontmatter 和位置参数展开；package prompt 通过本地 manifest 加入统一索引。
 - `ExtensionHost` 提供 hook、custom tool、command 和 custom UI 边界。无 UI 模式返回明确的 unavailable 降级，不把交互请求发到网络。
-- reload/close 前后都应清理 runtime resource、extension cleanup、timer、process 和 listener；本章用 cleanup marker 检查 fixture 没有泄漏。
+- 本章用 `never -> always` 的 `ResourceLoader.reload` 信任转换，并在 `ExtensionHost.close`、`ResourceLoader.close` 后检查 extension/runtime cleanup marker 和临时 fixture 删除；timer、process、listener 的生产集成不在本章模拟。
 
 运行示例：
 

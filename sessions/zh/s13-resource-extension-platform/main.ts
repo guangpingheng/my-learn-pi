@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { ExtensionHost } from "../../../src/pi-runtime/resources/extension-host.js";
-import { PromptRegistry } from "../../../src/pi-runtime/resources/prompts.js";
 import { ResourceLoader } from "../../../src/pi-runtime/resources/resource-loader.js";
 
 export type LessonLogger = (...values: unknown[]) => void;
@@ -39,7 +38,6 @@ export async function runResourceExtensionExample(
   let hostClosed = false;
   let fixtureRemoved = false;
   const loader = new ResourceLoader();
-  const untrustedLoader = new ResourceLoader();
   const host = new ExtensionHost({ trusted: true });
 
   let failure: unknown;
@@ -47,7 +45,14 @@ export async function runResourceExtensionExample(
   try {
     await createFixture({ globalRoot, projectRoot, packageRoot, unsafePackageRoot });
 
-    const trusted = await loader.discover({
+    const blocked = await loader.discover({
+      cwd: projectRoot,
+      globalRoot,
+      projectRoot,
+      packageRoots: [packageRoot],
+      trust: { cwd: projectRoot, decision: "never" },
+    });
+    const trusted = await loader.reload({
       cwd: projectRoot,
       globalRoot,
       projectRoot,
@@ -61,33 +66,34 @@ export async function runResourceExtensionExample(
         },
       ],
     });
-    const untrusted = await untrustedLoader.discover({
-      cwd: projectRoot,
-      globalRoot,
-      projectRoot,
-      packageRoots: [packageRoot],
-      trust: { cwd: projectRoot, decision: "never" },
-    });
     const review = trusted.prompts.find((prompt) => prompt.name === "review");
-    const discoveredPrompts = trusted.prompts;
     if (review === undefined) throw new Error("S13 review prompt was not discovered");
-    const promptExpander = new PromptRegistry({ cwd: projectRoot });
-    await promptExpander.discover(
-      [
-        { path: join(globalRoot, "prompts"), source: "global" },
-        { path: join(projectRoot, "prompts"), source: "project" },
-        { path: join(packageRoot, "prompts"), source: "package" },
-      ],
-      { cwd: projectRoot, decision: "always" },
-    );
-    const expanded = await promptExpander.expand("review", ["src/app.ts"]);
-    const expandedPackage = await promptExpander.expand("package", ["src/app.ts"]);
+    const expanded = await loader.expandPrompt("review", ["src/app.ts"]);
+    const expandedPackage = await loader.expandPrompt("package", ["src/app.ts"]);
+    const trustedProjectResources = {
+      skills: trusted.skills.some((skill) => skill.name === "project-only"),
+      prompts: trusted.prompts.some((prompt) => prompt.name === "project-only"),
+      settings: trusted.settings.projectOnly === true,
+      themes: trusted.themes.some((theme) => theme.name === "project-only"),
+      packages: trusted.packages.some((item) => item.name === "fixture-package"),
+    };
+    const blockedProjectResources = {
+      skills: blocked.skills.some((skill) => skill.name === "project-only"),
+      prompts: blocked.prompts.some((prompt) => prompt.name === "project-only"),
+      settings: blocked.settings.projectOnly === true,
+      themes: blocked.themes.some((theme) => theme.name === "project-only"),
+      packages: blocked.packages.some((item) => item.name === "fixture-package"),
+    };
 
+    log("Resources: skills, prompts, settings, themes, packages");
     log(
-      "Resources: skills, prompts, settings, themes, packages",
-      `skills=${trusted.skills.map((skill) => skill.name).join(",")}`,
-      `prompts=${discoveredPrompts.map((prompt) => prompt.name).join(",")}`,
-      `packages=${trusted.packages.map((item) => item.name).join(",")}`,
+      `Resource names: skills=${trusted.skills.map((skill) => skill.name).join(",")} prompts=${trusted.prompts.map((prompt) => prompt.name).join(",")} packages=${trusted.packages.map((item) => item.name).join(",")}`,
+    );
+    log(
+      `Package resources: prompts=${trusted.prompts
+        .filter((prompt) => prompt.source === "package")
+        .map((prompt) => prompt.name)
+        .join(",")}`,
     );
     log(`Prompt priority: review=${review.source}`);
     log(`Expanded prompt: ${expanded.content.trim()}`);
@@ -97,12 +103,10 @@ export async function runResourceExtensionExample(
       `Theme priority: base=${trusted.themes.find((theme) => theme.name === "base")?.source}`,
     );
     log(
-      `Blocked untrusted project skill: ${!untrusted.skills.some((skill) => skill.name === "project-only")}`,
+      `Trust never: skills=${blockedProjectResources.skills} prompts=${blockedProjectResources.prompts} settings=${blockedProjectResources.settings} themes=${blockedProjectResources.themes} packages=${blockedProjectResources.packages}`,
     );
     log(
-      `Blocked untrusted project package: ${untrusted.packages.every(
-        (item) => item.name !== "fixture-package",
-      )}`,
+      `Trust always: skills=${trustedProjectResources.skills} prompts=${trustedProjectResources.prompts} settings=${trustedProjectResources.settings} themes=${trustedProjectResources.themes} packages=${trustedProjectResources.packages}`,
     );
 
     await host.load({
@@ -145,7 +149,6 @@ export async function runResourceExtensionExample(
     didFail = true;
   } finally {
     if (!hostClosed) await host.close("lesson-cleanup").catch(() => undefined);
-    await untrustedLoader.close().catch(() => undefined);
     await loader.close().catch(() => undefined);
     await rm(fixtureRoot, { recursive: true, force: true });
     fixtureRemoved = !(await pathExists(fixtureRoot));
@@ -183,6 +186,11 @@ async function createFixture(options: {
     "---\nname: review\ndescription: Project review\n---\nproject review for $1",
   );
   await writeFixture(
+    options.projectRoot,
+    "prompts/project-only.md",
+    "---\nname: project-only\ndescription: Project-only prompt\n---\nproject-only prompt",
+  );
+  await writeFixture(
     options.globalRoot,
     "themes/base.json",
     '{"name":"base","colors":{"text":"white"}}',
@@ -193,14 +201,19 @@ async function createFixture(options: {
     '{"name":"base","colors":{"text":"green"}}',
   );
   await writeFixture(
+    options.projectRoot,
+    "themes/project-only.json",
+    '{"name":"project-only","colors":{"text":"green"}}',
+  );
+  await writeFixture(
     options.globalRoot,
     "settings.json",
-    '{"model":"global","retries":1}',
+    '{"model":"global","retries":1,"projectOnly":false}',
   );
   await writeFixture(
     options.projectRoot,
     "settings.json",
-    '{"model":"project","retries":2}',
+    '{"model":"project","retries":2,"projectOnly":true}',
   );
   await writeFixture(
     options.packageRoot,
@@ -252,5 +265,11 @@ const isMainModule =
 
 if (isMainModule) {
   if (process.argv.includes("--help")) printUsage();
-  else await runResourceExtensionExample();
+  else {
+    const result = await runResourceExtensionExample();
+    const resultPath = process.env.PI_S13_RESULT_FILE;
+    if (resultPath !== undefined) {
+      await writeFile(resultPath, `${JSON.stringify(result)}\n`, "utf8");
+    }
+  }
 }

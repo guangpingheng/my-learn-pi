@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { readFile, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { dirname, join, parse, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -62,6 +63,33 @@ function assertNoSecret(content: string, path: string, failures: string[]): void
       return;
     }
   }
+}
+
+async function assertS13Result(path: string, failures: string[]): Promise<void> {
+  try {
+    const result: unknown = JSON.parse(await readFile(path, "utf8"));
+    if (!isRecord(result) || result.hostClosed !== true) {
+      failures.push("s13 cleanup result did not close the extension host");
+    }
+    if (!isRecord(result) || result.fixtureRemoved !== true) {
+      failures.push("s13 cleanup result did not remove the temporary fixture");
+    }
+    if (
+      !isRecord(result) ||
+      !Array.isArray(result.cleanupEvents) ||
+      result.cleanupEvents.join(",") !== "extension,runtime"
+    ) {
+      failures.push("s13 cleanup result did not drain extension and runtime resources");
+    }
+  } catch (error) {
+    failures.push(
+      `s13 cleanup result was unavailable: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 export async function runDocsSmoke(root: string): Promise<DocsSmokeResult> {
@@ -150,19 +178,35 @@ export async function runDocsSmoke(root: string): Promise<DocsSmokeResult> {
 
   for (const [script, marker] of Object.entries(chapterExamples)) {
     if (!scripts.has(script) && optionalExamples.has(script)) continue;
+    const resultDirectory =
+      script === "s13"
+        ? await mkdtemp(join(tmpdir(), "my-learn-pi-docs-s13-"))
+        : undefined;
+    const resultPath =
+      resultDirectory === undefined ? undefined : join(resultDirectory, "result.json");
     try {
       const result = await execFileAsync("npm", ["run", script], {
         cwd: root,
-        env: { ...process.env, OPENAI_API_KEY: "", OPENAI_MODEL: "" },
+        env: {
+          ...process.env,
+          OPENAI_API_KEY: "",
+          OPENAI_MODEL: "",
+          ...(resultPath === undefined ? {} : { PI_S13_RESULT_FILE: resultPath }),
+        },
         maxBuffer: 256 * 1024,
       });
       if (!result.stdout.includes(marker)) {
         failures.push(`${script} did not print its deterministic example marker`);
       }
+      if (resultPath !== undefined) await assertS13Result(resultPath, failures);
     } catch (error) {
       failures.push(
         `${script} default example failed: ${error instanceof Error ? error.message : String(error)}`,
       );
+    } finally {
+      if (resultDirectory !== undefined) {
+        await rm(resultDirectory, { recursive: true, force: true });
+      }
     }
   }
 
