@@ -1,5 +1,6 @@
 import type { JsonValue } from "../../protocol/messages.js";
 import type { StreamEvent } from "../../protocol/events.js";
+import { redactJson, redactText } from "./json-events.js";
 import type { AgentSession } from "./sdk.js";
 
 export type RpcId = string | number | null;
@@ -41,12 +42,15 @@ export class RpcServer {
   private readonly session: AgentSession;
   private closed = false;
   private requestTail = Promise.resolve();
+  private activePromptRequest: RpcId | undefined;
 
   public constructor(options: RpcServerOptions) {
     this.session = options.session;
   }
 
   public handleLine(line: string): AsyncIterable<RpcResponse | RpcNotification> {
+    if (isAbortLine(line))
+      return this.processLine(line, Promise.resolve(), () => undefined);
     const previous = this.requestTail;
     let release!: () => void;
     this.requestTail = new Promise<void>((resolve) => {
@@ -63,7 +67,11 @@ export class RpcServer {
     await previous;
     try {
       if (line.includes("\n") || line.includes("\r")) {
-        yield errorResponse(null, -32600, "Request must be one LF-delimited line");
+        yield errorResponse(
+          parseIdFromMalformedJson(line),
+          -32600,
+          "Request must be one LF-delimited line",
+        );
         return;
       }
       if (!line) {
@@ -83,12 +91,14 @@ export class RpcServer {
         yield errorResponse(request.id ?? null, -32600, request.message);
         return;
       }
-      if (this.closed) {
+      if (this.closed && normalizeMethod(request.value.method) !== "close") {
         if (request.value.id !== undefined)
           yield errorResponse(request.value.id, -32000, "RPC server is closed");
         return;
       }
 
+      const isPrompt = normalizeMethod(request.value.method) === "prompt";
+      if (isPrompt) this.activePromptRequest = request.value.id ?? null;
       try {
         const output = await this.dispatch(request.value);
         for (const event of output.events) yield eventNotification(this.session, event);
@@ -99,9 +109,11 @@ export class RpcServer {
           yield errorResponse(
             request.value.id,
             error instanceof RpcMethodNotFoundError ? error.code : -32000,
-            error instanceof Error ? error.message : String(error),
+            redactText(error instanceof Error ? error.message : String(error)),
           );
         }
+      } finally {
+        if (isPrompt) this.activePromptRequest = undefined;
       }
     } finally {
       release();
@@ -120,7 +132,8 @@ export class RpcServer {
         return { result: { ok: true }, events };
       }
       case "abort":
-        await this.session.abort();
+        if (this.activePromptRequest !== undefined) await this.session.abort();
+        else await this.session.abort();
         return { result: { aborted: true }, events: [] };
       case "steer":
         return {
@@ -137,29 +150,31 @@ export class RpcServer {
           events: [],
         };
       case "session":
-        return { result: this.session.getState() as unknown as JsonValue, events: [] };
+        return { result: redactState(this.session.getState()), events: [] };
       case "model": {
         const state = this.session.getState();
         return {
           result: request.method.endsWith("list")
-            ? (state.models as unknown as JsonValue)
-            : ({ ...state.model, models: state.models } as unknown as JsonValue),
+            ? redactJson(state.models)!
+            : redactJson({ ...state.model, models: state.models })!,
           events: [],
         };
       }
       case "settings":
         return {
-          result: this.session.getState().settings as unknown as JsonValue,
+          result: redactJson(this.session.getState().settings)!,
           events: [],
         };
       case "resource":
         return {
-          result: this.session.getState().resources as unknown as JsonValue,
+          result: redactJson(this.session.getState().resources)!,
           events: [],
         };
       case "close":
-        this.closed = true;
-        await this.session.close();
+        if (!this.closed) {
+          this.closed = true;
+          await this.session.close();
+        }
         return { result: { closed: true }, events: [] };
       default:
         throw new RpcMethodNotFoundError(request.method);
@@ -273,7 +288,7 @@ function eventNotification(session: AgentSession, event: StreamEvent): RpcNotifi
     method: "event",
     params: {
       sessionId: session.getState().sessionId,
-      event: event as unknown as JsonValue,
+      event: redactJson(event) ?? { type: "error", message: "Event redaction failed" },
     },
   };
 }
@@ -288,6 +303,24 @@ function errorResponse(id: RpcId, code: number, message: string): RpcError {
     id,
     error: { code, message },
   };
+}
+
+function redactState(state: ReturnType<AgentSession["getState"]>): JsonValue {
+  return redactJson(state) ?? {};
+}
+
+function isAbortLine(line: string): boolean {
+  if (line.includes("\n") || line.includes("\r")) return false;
+  try {
+    const value: unknown = JSON.parse(line);
+    return (
+      isPlainObject(value) &&
+      typeof value.method === "string" &&
+      normalizeMethod(value.method) === "abort"
+    );
+  } catch {
+    return false;
+  }
 }
 
 function stringParam(params: RpcParams, key: string): string | undefined {

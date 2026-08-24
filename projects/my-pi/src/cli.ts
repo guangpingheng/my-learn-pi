@@ -16,6 +16,11 @@ import { TerminalPrompter } from "./approvals/terminal-prompter.js";
 import { PiTuiAdapter, type PiTuiHandle } from "./tui/pi-tui-adapter.js";
 import { RpcServer } from "../../../src/pi-runtime/transport/rpc-server.js";
 import { createAgentSession } from "../../../src/pi-runtime/transport/sdk.js";
+import {
+  JsonEventWriter,
+  redactJson,
+  redactText,
+} from "../../../src/pi-runtime/transport/json-events.js";
 
 const modes = ["explain", "edit", "implement", "json", "rpc"] as const;
 type CliMode = (typeof modes)[number];
@@ -192,6 +197,10 @@ function writeJson(stream: NodeJS.WritableStream, value: unknown): void {
   writeLine(stream, JSON.stringify(value));
 }
 
+function writeJsonEvent(stream: NodeJS.WritableStream, value: unknown): void {
+  new JsonEventWriter({ sink: (line) => stream.write(line) }).write(value);
+}
+
 function writeTextEvent(stream: NodeJS.WritableStream, event: StreamEvent): void {
   if (event.type === "text-delta") {
     stream.write(event.text);
@@ -230,8 +239,8 @@ export async function runCli(
       return 0;
     }
   } catch (error) {
-    if (argv.includes("--json"))
-      writeJson(output, { type: "error", message: errorMessage(error) });
+    if (jsonModeRequested(argv))
+      writeJsonEvent(output, { type: "error", message: errorMessage(error) });
     else writeLine(errors, `Argument error: ${errorMessage(error)}`);
     return 2;
   }
@@ -242,7 +251,8 @@ export async function runCli(
       outputMode: parsed.json ? "json" : undefined,
     });
   } catch (error) {
-    if (parsed.json) writeJson(output, { type: "error", message: errorMessage(error) });
+    if (parsed.json)
+      writeJsonEvent(output, { type: "error", message: errorMessage(error) });
     else writeLine(errors, `Configuration error: ${errorMessage(error)}`);
     return 2;
   }
@@ -262,7 +272,8 @@ export async function runCli(
         });
       })();
   } catch (error) {
-    if (parsed.json) writeJson(output, { type: "error", message: errorMessage(error) });
+    if (parsed.json)
+      writeJsonEvent(output, { type: "error", message: errorMessage(error) });
     else writeLine(errors, `Configuration error: ${errorMessage(error)}`);
     return 2;
   }
@@ -295,16 +306,15 @@ export async function runCli(
           dependencies.extensionHostOptions?.uiRequestSink ??
           (!tui && (parsed.json || parsed.mode === "rpc")
             ? async (request: CustomUIRequest) => {
-                writeJson(
-                  output,
-                  parsed.mode === "rpc"
-                    ? {
-                        jsonrpc: "2.0",
-                        method: "extension-ui-request",
-                        params: { request },
-                      }
-                    : { type: "extension-ui-request", request },
-                );
+                if (parsed.mode === "rpc") {
+                  writeJson(output, {
+                    jsonrpc: "2.0",
+                    method: "extension-ui-request",
+                    params: { request: redactJson(request) ?? {} },
+                  });
+                } else {
+                  writeJsonEvent(output, { type: "extension-ui-request", request });
+                }
                 return undefined;
               }
             : undefined),
@@ -324,16 +334,15 @@ export async function runCli(
       });
       const rpcServer = new RpcServer({ session });
       try {
-        for await (const line of strictLfLines(dependencies.input ?? stdin)) {
-          for await (const response of rpcServer.handleLine(line)) {
-            writeJson(output, response);
-          }
-        }
+        const pendingResponses: Promise<void>[] = [];
+        for await (const line of strictLfLines(dependencies.input ?? stdin))
+          pendingResponses.push(writeRpcResponses(rpcServer, line, output));
+        await Promise.all(pendingResponses);
       } catch (error) {
         writeJson(output, {
           jsonrpc: "2.0",
           id: null,
-          error: { code: -32600, message: errorMessage(error) },
+          error: { code: -32600, message: redactText(errorMessage(error)) },
         });
       } finally {
         await session.close();
@@ -354,7 +363,7 @@ export async function runCli(
         if (event.type === "done") reason = event.reason;
         if (event.type === "tool-result" && event.isError) toolFailure = true;
         if (tui) tui.consume(event);
-        else if (parsed.json) writeJson(output, event);
+        else if (parsed.json) writeJsonEvent(output, event);
         else writeTextEvent(output, event);
       }
       firstRound = false;
@@ -367,13 +376,22 @@ export async function runCli(
         : exitCodeForReason(reason);
   } catch (error) {
     if (controller.signal.aborted) return 130;
-    if (parsed.json) writeJson(output, { type: "error", message: errorMessage(error) });
+    if (parsed.json)
+      writeJsonEvent(output, { type: "error", message: errorMessage(error) });
     else writeLine(errors, `Task error: ${errorMessage(error)}`);
     return 1;
   } finally {
     signalHandlers.off("SIGINT", onAbort);
     tui?.close();
   }
+}
+
+async function writeRpcResponses(
+  server: RpcServer,
+  line: string,
+  output: NodeJS.WritableStream,
+): Promise<void> {
+  for await (const response of server.handleLine(line)) writeJson(output, response);
 }
 
 async function* strictLfLines(
@@ -392,7 +410,18 @@ async function* strictLfLines(
     }
   }
   buffer += decoder.decode();
-  if (buffer.length > 0) throw new Error("RPC input must end with LF");
+  if (buffer.length > 0) yield `${buffer}\r`;
+}
+
+function jsonModeRequested(argv: readonly string[]): boolean {
+  return (
+    argv.includes("--json") ||
+    argv.some(
+      (argument, index) =>
+        argument === "--mode=json" ||
+        (argument === "--mode" && argv[index + 1] === "json"),
+    )
+  );
 }
 
 function createTuiExtensionUi(tui: PiTuiHandle): ExtensionUIHandlers {

@@ -99,7 +99,10 @@ export async function createAgentSession(
   const resources =
     options.resourceLoader ?? new ResourceLoader({ cwd: workspaceRoot });
   try {
-    if (resources.getIndex() === undefined) {
+    if (
+      resources.getIndex() === undefined &&
+      (!options.inMemory || options.resourceLoader)
+    ) {
       await resources.discover({ cwd: workspaceRoot, ...options.resourceOptions });
     }
   } catch (error) {
@@ -111,6 +114,9 @@ export async function createAgentSession(
     (options.inMemory
       ? new InMemorySessionManager()
       : new SessionManager({ root: sessionRoot }));
+  const sessionId = options.sessionId ?? `sdk-${randomUUID()}`;
+  const sessionHandle = await sessionManager.startOrResume(sessionId);
+  const recovered = await sessionHandle.recover();
   if (!options.app && !options.provider) {
     await disposeOnCreateFailure(resources);
     throw new TypeError("createAgentSession requires a provider or app");
@@ -129,13 +135,12 @@ export async function createAgentSession(
     await disposeOnCreateFailure(resources);
     throw error;
   }
-  const sessionId = options.sessionId ?? `sdk-${randomUUID()}`;
   const index = resources.getIndex();
   const models = options.modelRegistry?.list() ?? [];
   const state: AgentSessionState = {
     status: "idle",
     sessionId,
-    events: [],
+    events: recovered.events,
     steering: [],
     followUp: [],
     settings: index?.settings ?? {},
@@ -146,7 +151,8 @@ export async function createAgentSession(
   const listeners = new Set<AgentSessionListener>();
   let active: Promise<void> | undefined;
   let activeController: AbortController | undefined;
-  let prompted = false;
+  let prompted = recovered.messages.length > 0;
+  let queueGeneration = 0;
   let closed = false;
   let closePromise: Promise<void> | undefined;
 
@@ -155,7 +161,7 @@ export async function createAgentSession(
       if (closed) return Promise.reject(new Error("Agent session is closed"));
       if (active) return Promise.reject(new Error("A prompt is already running"));
       const events: StreamEvent[] = [];
-      const operation = runQueued(task, events);
+      const operation = runQueued(task, events, queueGeneration);
       active = operation;
       void operation.then(
         () => {
@@ -168,6 +174,9 @@ export async function createAgentSession(
       return operation.then(() => events);
     },
     async abort() {
+      queueGeneration += 1;
+      state.steering.length = 0;
+      state.followUp.length = 0;
       activeController?.abort(new Error("Agent session aborted"));
       await active?.catch(() => undefined);
     },
@@ -206,10 +215,15 @@ export async function createAgentSession(
 
   return session;
 
-  async function runQueued(task: string, output: StreamEvent[]): Promise<void> {
+  async function runQueued(
+    task: string,
+    output: StreamEvent[],
+    generation: number,
+  ): Promise<void> {
     let next = task;
     while (true) {
       await runOne(next, output);
+      if (generation !== queueGeneration) return;
       const queued = state.steering.shift() ?? state.followUp.shift();
       if (queued === undefined) return;
       next = queued;
@@ -237,7 +251,7 @@ export async function createAgentSession(
       }
     } catch (error) {
       state.error = error instanceof Error ? error.message : String(error);
-      throw error;
+      if (!controller.signal.aborted) throw error;
     } finally {
       if (activeController === controller) activeController = undefined;
       if (!closed) state.status = "idle";
