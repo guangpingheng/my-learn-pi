@@ -10,4 +10,6 @@ sessions-data/
 .local/
 output/
 tmp/
+node-compile-cache/
+tsx-*/
 *.log

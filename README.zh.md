@@ -54,7 +54,7 @@ OpenAI-compatible provider / FakeProvider
 最终应用把模型编排、文件工具、工作区守卫、审批、会话持久化和 UI 适配
 保持在独立边界内；所有 UI 都消费同一份 `StreamEvent` 协议。
 
-## 11 步学习路径
+## 14 步学习路径
 
 | 章节 | 主题 | 命令 |
 | --- | --- | --- |
@@ -85,15 +85,14 @@ implementation` 说明本仓库实际实现，`Pi source path` 只是 upstream P
 
 | Capability | Status | Teaching implementation | Pi source path | Difference / Security boundary |
 | --- | --- | --- | --- | --- |
-| Agent loop、tools、sessions、resume、context | covered | S01-S06、S12-S14；`SessionManager`、`ContextFileLoader` 和 JSONL `--resume` | [`packages/agent`](https://github.com/earendil-works/pi/tree/main/packages/agent)、[`packages/coding-agent`](https://github.com/earendil-works/pi/tree/main/packages/coding-agent) | 这是有界的 teaching contract；`resume` 只读取本仓库 session 格式，不承诺 upstream session 兼容。工作区守卫和审批是应用层检查。 |
-| Resources、Skills、settings、themes、Project Trust | covered | S12-S13；`ResourceLoader`、`SkillRegistry`、`TrustStore` | [`packages/coding-agent`](https://github.com/earendil-works/pi/tree/main/packages/coding-agent) | 只有 trust 允许时才加载 package 和 extension；这不是 OS sandbox，也不证明任意 package 安全。 |
-| Extension hooks、custom tools、commands、UI fallback | covered | S13 `ExtensionHost`，含确定性清理和无 UI 降级 | [`packages/coding-agent`](https://github.com/earendil-works/pi/tree/main/packages/coding-agent) | teaching API 有意更小；不执行不受信任的 extension，真实进程、timer 和 installer 隔离不在本章。 |
-| Provider registry、auth profiles、usage、redaction、JSON/RPC/SDK transport | covered | S14 `ProviderRegistry`、内存 synthetic profile、`UsageTracker`、`JsonEventWriter`、`RpcServer` 和 SDK subscription | [`packages/ai`](https://github.com/earendil-works/pi/tree/main/packages/ai)、[`packages/agent`](https://github.com/earendil-works/pi/tree/main/packages/agent) | 默认使用 offline fake provider；redaction 是防御性应用逻辑，不替代 secret management 或 upstream provider 保证。 |
-| OpenAI-compatible real provider | partial | S02/S11 实现 HTTP/SSE teaching boundary；S14 只使用 `offline` | [`packages/ai`](https://github.com/earendil-works/pi/tree/main/packages/ai) | 真实 provider 请求需要明确 API key、model、endpoint，只能 manual；不进入测试和 docs smoke。 |
+| Agent loop、tools、sessions、resume、context | covered | S01-S06、S12-S14；`SessionManager`、`ContextFileLoader` 和 JSONL `--resume` | [`packages/agent`](https://github.com/earendil-works/pi/tree/b7bb00b936dbe21b8e160b3e89efdec361846699/packages/agent)、[`packages/coding-agent`](https://github.com/earendil-works/pi/tree/b7bb00b936dbe21b8e160b3e89efdec361846699/packages/coding-agent) | 这是有界的 teaching contract；`resume` 只读取本仓库 session 格式，不承诺 upstream session 兼容。工作区守卫和审批是应用层检查。 |
+| Resources、Skills、settings、themes、Project Trust | covered | S12-S13；`ResourceLoader`、`SkillRegistry`、`TrustStore` | [`packages/coding-agent`](https://github.com/earendil-works/pi/tree/b7bb00b936dbe21b8e160b3e89efdec361846699/packages/coding-agent) | 只有 trust 允许时才加载 package 和 extension；这不是 OS sandbox，也不证明任意 package 安全。 |
+| Extension hooks、custom tools、commands、UI fallback | covered | S13 `ExtensionHost`，含确定性清理和无 UI 降级 | [`packages/coding-agent`](https://github.com/earendil-works/pi/tree/b7bb00b936dbe21b8e160b3e89efdec361846699/packages/coding-agent) | teaching API 有意更小；不执行不受信任的 extension，真实进程、timer 和 installer 隔离不在本章。 |
+| Provider registry、auth profiles、usage、redaction、JSON/RPC/SDK transport | covered | S14 `ProviderRegistry`、内存 synthetic profile、`UsageTracker`、`JsonEventWriter`、`RpcServer` 和 SDK subscription | [`packages/ai`](https://github.com/earendil-works/pi/tree/b7bb00b936dbe21b8e160b3e89efdec361846699/packages/ai)、[`packages/agent`](https://github.com/earendil-works/pi/tree/b7bb00b936dbe21b8e160b3e89efdec361846699/packages/agent) | 默认使用 offline fake provider；redaction 是防御性应用逻辑，不替代 secret management 或 upstream provider 保证。 |
+| OpenAI-compatible real provider | partial | S02/S11 实现 HTTP/SSE teaching boundary；S14 只使用 `offline` | [`packages/ai`](https://github.com/earendil-works/pi/tree/b7bb00b936dbe21b8e160b3e89efdec361846699/packages/ai) | 真实 provider 请求需要明确 API key、model、endpoint，只能 manual；不进入测试和 docs smoke。 |
 | Pi TUI integration | partial | S09/S11 使用固定版本的 chapter-local `pi-tui` adapter；测试 mock terminal lifecycle | [`packages/tui`](https://github.com/earendil-works/pi/tree/v0.84.2/packages/tui) | 交互式 raw-mode TUI smoke 只能 manual；teaching Runtime 不是完整 upstream Pi TUI 应用。 |
-| Real provider、TUI、Docker/OpenShell release smoke | manual | 由人工提供 provider、terminal、daemon、image 和隔离 workspace | [`packages/ai`](https://github.com/earendil-works/pi/tree/main/packages/ai)、[`packages/tui`](https://github.com/earendil-works/pi/tree/v0.84.2/packages/tui) | 这些检查需要人工凭据和宿主机设施。S14 只渲染 container policy argv，不启动 Docker/OpenShell，也不声称 OS sandbox。 |
-| MCP adapter | partial | S14 用命名空间检查的 `FakeMcpAdapter` 演示 discovery 和 call | 无 core source path；只有 external adapter boundary | core Agent Loop 不使用 MCP。真实 MCP server smoke 是 manual，必须显式连接并信任。 |
-| Sub-agents 与 plan mode | not-in-core | teaching Runtime 没有实现 | 本仓库没有 core source path | 这是有意排除的核心范围；不声称 S14 编排 sub-agent 或 plan。 |
+| Real provider、TUI、Docker/OpenShell release smoke | manual | 由人工提供 provider、terminal、daemon、image 和隔离 workspace | [`packages/ai`](https://github.com/earendil-works/pi/tree/b7bb00b936dbe21b8e160b3e89efdec361846699/packages/ai)、[`packages/tui`](https://github.com/earendil-works/pi/tree/v0.84.2/packages/tui) | 这些检查需要人工凭据和宿主机设施。S14 只渲染 container policy argv，不启动 Docker/OpenShell，也不声称 OS sandbox。 |
+| Sub-agents、plan mode、todo、permission popup | not-in-core | core Agent Loop 没有实现 | 本仓库没有 core source path；只有 external/UI boundary | 这些是有意排除的外部或 UI 边界。MCP 仍是 partial external adapter，真实 MCP 和 permission UI smoke 仍是 manual；不声称 teaching Runtime 编排它们。 |
 
 ## Runtime And Smoke Boundaries
 

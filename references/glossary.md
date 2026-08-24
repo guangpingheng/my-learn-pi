@@ -25,6 +25,8 @@
 | resume | 恢复 | Reopening this repository's persisted JSONL session through `--resume`; it is not a claim of upstream Pi session-file compatibility. |
 | manual smoke | 手工冒烟 | A real-provider, interactive TUI, Docker/OpenShell, or external MCP check requiring human credentials or host infrastructure; it is outside deterministic docs smoke. |
 | not-in-core | 不在核心 | An intentional capability boundary. S14's core Agent Loop does not orchestrate MCP, sub-agents, or plan mode. |
+| todo | 待办项 | A task-list or planning UI concern outside this teaching Runtime's core Agent Loop; it is not an upstream compatibility claim. |
+| permission popup | 权限弹窗 | An interactive approval UI concern outside the core Agent Loop. This repository teaches approval policies, not a full upstream permission-popup surface. |
 
 These definitions describe this repository's teaching contracts. They are not
 promises that every upstream runtime uses the same names or implementation.
