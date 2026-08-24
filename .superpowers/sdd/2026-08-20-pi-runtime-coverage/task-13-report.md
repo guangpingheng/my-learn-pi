@@ -197,3 +197,28 @@ release state.
 - The appended report is committed separately after this audit; its hash is
   returned with the task status so the report does not claim a push or a
   pre-review remote state.
+
+### Final Credential-Shape Cleanup
+
+- A final tracked-fixture scan found S06 security-path test contents named
+  `TOKEN=secret` and two literal `"secret"` contents. The sensitive path names
+  remain intentional assertions; the contents are now `fixture-value` or
+  `fixture-content`.
+- Commit: `35887f5` (`fix: remove credential-shaped audit fixture`).
+- `npm test -- test/s06-coding-tools.test.ts`: 13 tests passed.
+
+### Final Verification After All Fix Commits
+
+- `npm run check`: passed typecheck, ESLint, and Prettier.
+- `npm test`: 33 files and 355 tests passed.
+- `npm run smoke`: typecheck plus 33 files and 355 tests passed.
+- `npm run docs:smoke`: passed, 14 chapters, 124 npm commands, 193 tracked files.
+- `npm run s11`: passed trust, compaction, transport, parallel-read, usage, and audit markers.
+- `npm run s12`: passed context, Skills, and Project Trust fixture behavior.
+- `npm run s13`: passed resources, extensions, trust transitions, cleanup, and fixture removal.
+- `npm run s14`: passed offline provider/auth, redacted telemetry, transports, parallel tools, fake MCP, and container policy markers.
+- `npm run fixture:test`: failed as expected with exit code 1; received `hello,-typescript!-2026`, expected `hello-typescript-2026`.
+- `git diff --check` and `git diff --cached --check`: passed with no whitespace errors.
+- Final pre-report state: `git rev-parse HEAD` was
+  `35887f5` and `git rev-list --count origin/main..HEAD` was `40`; tracked-file
+  count was `193`. The report append is a separate local report commit.
