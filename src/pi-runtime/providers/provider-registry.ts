@@ -6,7 +6,11 @@ import type {
   ModelCapabilities,
   ModelDefinition,
   ModelRegistry,
+  RegistryMetadata,
 } from "./model-registry.js";
+import { cloneAndFreezeMetadata } from "./model-registry.js";
+
+export type ProviderMetadata = RegistryMetadata;
 
 export { AuthenticationError } from "../../llm/provider.js";
 
@@ -25,6 +29,7 @@ export interface ProviderRegistration {
   id: string;
   adapter: ProviderAdapter;
   requiresAuth?: boolean;
+  metadata?: RegistryMetadata;
 }
 
 export interface ProviderRequest {
@@ -37,6 +42,8 @@ export interface ResolvedProviderRequest extends ProviderRequest {
   adapter: ProviderAdapter;
   auth: AuthProfile | undefined;
   capabilities: ModelCapabilities;
+  modelMetadata?: RegistryMetadata;
+  providerMetadata?: RegistryMetadata;
   modelProvider: ModelProvider;
 }
 
@@ -75,10 +82,11 @@ export class ProviderRegistry {
     adapter?: ProviderAdapter,
     requiresAuth = true,
   ): () => void {
-    const registration: ProviderRegistration =
+    const registrationInput: ProviderRegistration =
       typeof registrationOrId === "string"
         ? { id: registrationOrId, adapter: adapter!, requiresAuth }
         : registrationOrId;
+    const registration = cloneProviderRegistration(registrationInput);
     if (!registration.id || !registration.adapter) {
       throw new TypeError("Provider registration requires an id and adapter");
     }
@@ -147,9 +155,49 @@ export class ProviderRegistry {
       adapter: registration.adapter,
       auth,
       capabilities: model.capabilities,
+      modelMetadata: model.metadata,
+      providerMetadata: registration.metadata,
       modelProvider,
     };
   }
+}
+
+function cloneProviderRegistration(
+  registration: ProviderRegistration,
+): ProviderRegistration {
+  if (!registration || typeof registration !== "object") {
+    throw new TypeError("Provider registration must be an object");
+  }
+  if (typeof registration.id !== "string" || registration.id.length === 0) {
+    throw new TypeError("Provider registration requires a non-empty id");
+  }
+  if (
+    !registration.adapter ||
+    typeof registration.adapter !== "object" ||
+    typeof registration.adapter.protocol !== "string" ||
+    registration.adapter.protocol.length === 0 ||
+    typeof registration.adapter.create !== "function"
+  ) {
+    throw new TypeError("Provider registration requires a valid adapter");
+  }
+  if (
+    registration.requiresAuth !== undefined &&
+    typeof registration.requiresAuth !== "boolean"
+  ) {
+    throw new TypeError("Provider requiresAuth must be a boolean");
+  }
+  const adapter = Object.freeze({ ...registration.adapter });
+  const stored: ProviderRegistration = {
+    id: registration.id,
+    adapter,
+    ...(registration.requiresAuth === undefined
+      ? {}
+      : { requiresAuth: registration.requiresAuth }),
+    ...(registration.metadata === undefined
+      ? {}
+      : { metadata: cloneAndFreezeMetadata(registration.metadata) }),
+  };
+  return Object.freeze(stored);
 }
 
 export function createOpenAICompatibleAdapter(options: {

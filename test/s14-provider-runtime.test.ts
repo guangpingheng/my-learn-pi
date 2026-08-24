@@ -35,6 +35,7 @@ const models: ModelDefinition[] = [
         cacheWritePerMillion: 1,
       },
     },
+    metadata: { family: "teaching", tier: "standard" },
   },
   {
     provider: "fake-json",
@@ -107,6 +108,73 @@ describe("S14 provider runtime", () => {
     expect(registry.select({ provider: "fake-json", id: "missing" })).toBeUndefined();
   });
 
+  it("validates, exposes, and freezes provider and model metadata", () => {
+    const modelMetadata = { family: "immutable", nested: { version: 1 } };
+    const model: ModelDefinition = {
+      provider: "metadata-provider",
+      id: "metadata-model",
+      metadata: modelMetadata,
+      capabilities: {
+        inputTypes: ["text"],
+        toolCalling: false,
+        thinking: false,
+        contextWindow: 1_000,
+        maxTokens: 100,
+        pricing: {},
+      },
+    };
+    const registry = new ModelRegistry([model]);
+    const providerMetadata = {
+      family: "metadata-provider",
+      nested: { region: "local" },
+    };
+    const providerRegistry = new ProviderRegistry(registry, new AuthStore({ env: {} }));
+    providerRegistry.register({
+      id: "metadata-provider",
+      metadata: providerMetadata,
+      requiresAuth: false,
+      adapter: fakeJsonAdapter({}),
+    });
+
+    modelMetadata.family = "mutated";
+    modelMetadata.nested.version = 2;
+    providerMetadata.family = "mutated";
+    model.capabilities.inputTypes.push("image");
+    model.id = "mutated-id";
+
+    expect(registry.list()).toEqual([
+      expect.objectContaining({
+        id: "metadata-model",
+        metadata: { family: "immutable", nested: { version: 1 } },
+      }),
+    ]);
+    expect(providerRegistry.list()[0]).toEqual(
+      expect.objectContaining({
+        id: "metadata-provider",
+        metadata: { family: "metadata-provider", nested: { region: "local" } },
+      }),
+    );
+    expect(Object.isFrozen(registry.list()[0])).toBe(true);
+    expect(Object.isFrozen(providerRegistry.list()[0])).toBe(true);
+
+    return providerRegistry
+      .resolveRequest({
+        provider: "metadata-provider",
+        model: "metadata-model",
+        request: textRequest,
+      })
+      .then((resolved) => {
+        expect(resolved.modelMetadata).toEqual({
+          family: "immutable",
+          nested: { version: 1 },
+        });
+        expect(resolved.providerMetadata).toEqual({
+          family: "metadata-provider",
+          nested: { region: "local" },
+        });
+      });
+  });
+
   it("resolves OpenAI-compatible and non-OpenAI adapters without conflating protocols", async () => {
     const auth = new AuthStore({
       env: { OPENAI_API_KEY: "openai-env", FAKE_JSON_ACCESS_TOKEN: "oauth-token" },
@@ -116,6 +184,7 @@ describe("S14 provider runtime", () => {
     const registry = new ProviderRegistry(modelRegistry, auth);
     registry.register({
       id: "openai",
+      metadata: { family: "openai-compatible" },
       adapter: createOpenAICompatibleAdapter({ baseUrl: "https://example.invalid" }),
     });
     registry.register({ id: "fake-json", adapter: fakeJsonAdapter(fakeSeen) });
@@ -135,6 +204,8 @@ describe("S14 provider runtime", () => {
     expect(fake.modelProvider).not.toBe(openai.modelProvider);
     expect(fakeSeen).toEqual({ protocol: "fake-json-v1", token: "oauth-token" });
     expect(fake.capabilities).toEqual(models[1]!.capabilities);
+    expect(openai.providerMetadata).toEqual({ family: "openai-compatible" });
+    expect(openai.modelMetadata).toEqual(models[0]!.metadata);
   });
 
   it("reports provider, model, and authentication resolution errors", async () => {
@@ -208,6 +279,7 @@ describe("S14 provider runtime", () => {
       cacheWriteTokens: 1,
       contextTokens: 900,
       contextWindow: 1_000,
+      updateMode: "delta",
       pricing: models[0]!.capabilities.pricing,
       metadata: { prompt: "do not retain", apiKey: "secret" },
     });
@@ -219,6 +291,7 @@ describe("S14 provider runtime", () => {
       outputTokens: 5,
       contextTokens: 700,
       contextWindow: 1_000,
+      updateMode: "delta",
       pricing: models[0]!.capabilities.pricing,
     });
 
@@ -234,8 +307,16 @@ describe("S14 provider runtime", () => {
         cacheRead: 0.000002,
         cacheWrite: 0.000001,
         total: 0.000126,
+        unknown: false,
+        diagnostics: [],
       },
-      context: { latestTokens: 700, contextWindow: 1_000, utilization: 0.7 },
+      context: {
+        latestTokens: 700,
+        contextWindow: 1_000,
+        utilization: 0.7,
+        overflow: false,
+        overflowTokens: 0,
+      },
     });
 
     const telemetry = tracker.redactedTelemetry();
@@ -245,22 +326,177 @@ describe("S14 provider runtime", () => {
     expect(telemetry[0]).toMatchObject({ provider: "openai", model: "gpt-teaching" });
   });
 
+  it("keeps unknown prices explicit and preserves valid zero prices", () => {
+    const registry = new ModelRegistry([
+      {
+        provider: "unknown-price",
+        id: "free-or-unknown",
+        capabilities: {
+          inputTypes: ["text"],
+          toolCalling: false,
+          thinking: false,
+          contextWindow: 1_000,
+          maxTokens: 100,
+          pricing: {},
+        },
+      },
+    ]);
+    expect(
+      registry.select({ provider: "unknown-price", id: "free-or-unknown" }),
+    ).toEqual(
+      expect.objectContaining({
+        capabilities: expect.objectContaining({ pricing: {} }),
+      }),
+    );
+
+    const tracker = new UsageTracker();
+    tracker.record({
+      provider: "unknown-price",
+      model: "free-or-unknown",
+      inputTokens: 10,
+      outputTokens: 5,
+      pricing: { inputPerMillion: 0 },
+    });
+    expect(tracker.summary().cost).toEqual({
+      input: 0,
+      output: undefined,
+      cacheRead: undefined,
+      cacheWrite: undefined,
+      total: undefined,
+      unknown: true,
+      diagnostics: [
+        "output price is unknown",
+        "cacheRead price is unknown",
+        "cacheWrite price is unknown",
+      ],
+    });
+  });
+
+  it("uses idempotent snapshots and duplicate-safe deltas for request updates", () => {
+    const tracker = new UsageTracker();
+    const pricing = models[0]!.capabilities.pricing;
+    tracker.record({
+      requestId: "snapshot-1",
+      updateMode: "snapshot",
+      provider: "openai",
+      model: "gpt-teaching",
+      inputTokens: 10,
+      outputTokens: 2,
+      contextTokens: 100,
+      contextWindow: 200,
+      pricing,
+    });
+    tracker.record({
+      requestId: "snapshot-1",
+      updateMode: "snapshot",
+      provider: "openai",
+      model: "gpt-teaching",
+      inputTokens: 12,
+      contextTokens: 120,
+      pricing,
+    });
+    tracker.record({
+      requestId: "snapshot-1",
+      updateMode: "snapshot",
+      provider: "openai",
+      model: "gpt-teaching",
+      inputTokens: 12,
+      pricing,
+    });
+    tracker.record({
+      requestId: "delta-1",
+      updateMode: "delta",
+      provider: "openai",
+      model: "gpt-teaching",
+      inputTokens: 3,
+      outputTokens: 1,
+      pricing,
+    });
+    tracker.record({
+      requestId: "delta-1",
+      updateMode: "delta",
+      provider: "openai",
+      model: "gpt-teaching",
+      inputTokens: 3,
+      outputTokens: 1,
+      pricing,
+    });
+
+    expect(tracker.summary()).toMatchObject({
+      inputTokens: 15,
+      outputTokens: 3,
+      totalTokens: 18,
+      context: { latestTokens: 120, contextWindow: 200, overflow: false },
+    });
+  });
+
+  it("rounds only the final total and reports context overflow", () => {
+    const tracker = new UsageTracker({ costPrecision: 0 });
+    tracker.record({
+      provider: "rounding",
+      model: "low-precision",
+      inputTokens: 1,
+      outputTokens: 1,
+      cacheReadTokens: 1,
+      cacheWriteTokens: 1,
+      contextTokens: 1_200,
+      contextWindow: 1_000,
+      pricing: {
+        inputPerMillion: 600_000,
+        outputPerMillion: 600_000,
+        cacheReadPerMillion: 600_000,
+        cacheWritePerMillion: 600_000,
+      },
+    });
+
+    expect(tracker.summary()).toMatchObject({
+      cost: { input: 1, output: 1, cacheRead: 1, cacheWrite: 1, total: 2 },
+      context: {
+        latestTokens: 1_200,
+        contextWindow: 1_000,
+        utilization: 1,
+        overflow: true,
+        overflowTokens: 200,
+      },
+    });
+  });
+
   it("redacts secrets and session content recursively from telemetry payloads", () => {
     const redacted = redactTelemetry({
       provider: "fake-json",
       apiKey: "sk-test",
+      APIKEY: "upper-api-key",
+      authToken: "auth-token",
+      refreshToken: "refresh-token",
+      token: "token-value",
+      authHeader: "Bearer auth-header",
       authorization: "Bearer token",
+      SECRET: "upper-secret",
+      Password: "password-value",
+      key: "key-value",
+      headers: { "x-api-key": "header-key", Authorization: "header-auth" },
       prompt: "private prompt",
       files: ["/private/file"],
+      sessionPrivate: { content: "session content", note: "private note" },
       nested: { accessToken: "oauth-secret", content: "session content", ok: true },
     });
 
     expect(redacted).toEqual({
       provider: "fake-json",
       apiKey: "[REDACTED]",
+      APIKEY: "[REDACTED]",
+      authToken: "[REDACTED]",
+      refreshToken: "[REDACTED]",
+      token: "[REDACTED]",
+      authHeader: "[REDACTED]",
       authorization: "[REDACTED]",
+      SECRET: "[REDACTED]",
+      Password: "[REDACTED]",
+      key: "[REDACTED]",
+      headers: "[REDACTED]",
       prompt: "[REDACTED]",
       files: "[REDACTED]",
+      sessionPrivate: "[REDACTED]",
       nested: { accessToken: "[REDACTED]", content: "[REDACTED]", ok: true },
     });
   });
