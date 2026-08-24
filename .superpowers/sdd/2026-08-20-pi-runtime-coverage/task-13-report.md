@@ -126,3 +126,74 @@ explicit no-push instruction was followed.
 - Verification ran on Node `24.19.0`; the CI-pinned Node `22.19.0` path was
   validated by the declared engine, lockfile, and successful no-key checks but
   was not separately executed on a Node 22 host.
+
+## Fix Round 1
+
+This section is authoritative for the post-review audit. The initial audit
+above remains as historical record; its pre-fix counts and hashes are not the
+release state.
+
+### Fixes
+
+- Renamed tracked credential-shaped deterministic values in the S14 lesson and
+  provider, transport, foundation, and redaction tests to unmistakable
+  `fixture-value-*` labels. Redaction still exercises credential field names and
+  bearer-shaped text, but no static token-like value is retained.
+- Removed obsolete assertions naming the old credential-shaped values.
+- Added read-only public repository metadata evidence using
+  `gh repo view --json nameWithOwner,visibility,isPrivate,defaultBranchRef,url`.
+  The result was `{"defaultBranchRef":{"name":"main"},"isPrivate":false,
+  "nameWithOwner":"guangpingheng/my-learn-pi","url":"https://github.com/guangpingheng/my-learn-pi","visibility":"PUBLIC"}`.
+- Added an explicit S01-S11 behavioral preservation audit using the existing
+  historical lesson tests and S11 application tests, rather than relying on
+  help output or only lesson defaults.
+- No historical lesson implementation was changed. No push was performed.
+
+### Files Changed
+
+- Fix commit `7191829abca99696230e33e9532b75ccd31ab8c2` changed:
+  `sessions/zh/s14-integration-runtime/main.ts`,
+  `test/foundation.test.ts`, `test/s02-openai-compatible.test.ts`,
+  `test/s12-s14-docs-smoke.test.ts`, `test/s14-provider-runtime.test.ts`,
+  and `test/s14-transport.test.ts`.
+- This appended section changes only this report file in the following
+  report-only commit.
+
+### Exact Verification
+
+- `npm test -- test/foundation.test.ts test/s02-openai-compatible.test.ts test/s12-s14-docs-smoke.test.ts test/s14-provider-runtime.test.ts test/s14-transport.test.ts`: 5 files and 48 tests passed.
+- `npm test -- test/s01-agent-loop.test.ts test/s02-openai-compatible.test.ts test/s03-tool-use.test.ts test/s04-sessions.test.ts test/s05-context-management.test.ts test/s06-coding-tools.test.ts test/s07-extensions.test.ts test/s08-minimal-tui.test.ts test/s09-pi-tui-events.test.ts test/s10-resilience.test.ts projects/my-pi/test/application-events.test.ts projects/my-pi/test/approval.test.ts projects/my-pi/test/cli.test.ts projects/my-pi/test/coding-agent.test.ts projects/my-pi/test/final-review.test.ts projects/my-pi/test/security.test.ts projects/my-pi/test/tui-adapter.test.ts`: 17 files and 157 tests passed.
+- S01-S11 preservation coverage was behavioral: S01 loop/cancellation, S02 SSE/provider mapping, S03 schemas and tool dispatch, S04 persistence/recovery, S05 compaction, S06 guarded tools, S07 extension lifecycle, S08 rendering, S09 Pi TUI event mapping, S10 resilience, and S11 CLI/coding-agent approvals, repair loop, sessions, snapshots, and final-review behavior.
+- `npm run check`: passed typecheck, ESLint, and Prettier.
+- `npm test`: 33 files and 355 tests passed.
+- `npm run smoke`: typecheck plus 33 files and 355 tests passed.
+- `npm run docs:smoke`: passed, 14 chapters, 124 npm commands, 193 tracked files.
+- `npm run s11`: passed with `Trust: blocked-skills=0 trusted-skills=1`, `Compaction: retained-tail=retained tail`, `SDK: events=5 RPC: responses=6`, and `Final diff: files=0 Usage: input=8 output=4 Audit: events=4`.
+- `npm run s12`: passed context-file, Skills, and Project Trust fixture walkthrough.
+- `npm run s13`: passed resource/extension discovery, trust transitions, no-UI fallback, cleanup, and fixture removal.
+- `npm run s14`: passed provider/auth, usage, redaction, JSON/RPC/SDK, parallel reads, fake MCP, and container policy markers; telemetry emitted `{"apiKey":"[REDACTED]","label":"fixture"}`.
+- `npm run fixture:test`: failed as expected with exit code 1; received `hello,-typescript!-2026`, expected `hello-typescript-2026`.
+- `npm ci --dry-run --ignore-scripts`: passed, up to date.
+- `npm ls --depth=0`: passed; direct versions include `@earendil-works/pi-tui@0.84.2`, `typescript@5.9.3`, and `vitest@3.2.7`.
+- `git diff --check` and `git diff --cached --check`: passed with no whitespace errors.
+- `git rev-list --count origin/main..HEAD`: `38` before the report-only commit.
+- `git ls-files | wc -l`: `193`.
+- Tracked secret scan: no private key, provider token, or token-shaped credential found. The only artifact-pattern match is the intentional empty `.env.example` template.
+- `git ls-remote --heads origin`: returned only `551e61bb9be519bb113b39c4b5684aa63942a61c refs/heads/main`.
+- `gh repo view --json nameWithOwner,visibility,isPrivate,defaultBranchRef,url`: confirmed the public repository metadata above. This is read-only metadata verification, not push verification.
+
+### Manual Boundaries and Concerns
+
+- Real provider, interactive Pi TUI, Docker/OpenShell, and external MCP smoke
+  remain manual-only because they require credentials, a terminal, host
+  infrastructure, or an external trusted server.
+- `origin` has no feature branch; the controller must perform the eventual push
+  after review approval. No push is claimed here.
+- Verification ran on Node `24.19.0`; CI remains pinned to Node `22.19.0`.
+
+### Fix Round 1 Commits
+
+- `7191829abca99696230e33e9532b75ccd31ab8c2` — `fix: close task 13 credential audit findings`.
+- The appended report is committed separately after this audit; its hash is
+  returned with the task status so the report does not claim a push or a
+  pre-review remote state.
