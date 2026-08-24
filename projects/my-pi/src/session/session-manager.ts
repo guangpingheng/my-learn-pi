@@ -77,9 +77,13 @@ export class SessionManager {
   public runtime(id = "runtime"): RuntimeSessionManager {
     const existing = this.runtimeSessions.get(id);
     if (existing) return existing;
-    const session = RuntimeSessionManager.inMemory(this.options.cwd ?? process.cwd(), {
-      id,
-    });
+    const cwd = resolve(this.options.cwd ?? process.cwd());
+    const persisted = RuntimeSessionManager.list(cwd, this.options.root).find(
+      (candidate) => candidate.id === id,
+    );
+    const session = persisted
+      ? RuntimeSessionManager.open(persisted.path)
+      : RuntimeSessionManager.create(cwd, this.options.root, { id });
     this.runtimeSessions.set(id, session);
     return session;
   }

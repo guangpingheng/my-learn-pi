@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ModelProvider } from "../../../src/llm/provider.js";
 import type { StreamEvent } from "../../../src/protocol/events.js";
 import { CompactionManager } from "../../../src/pi-runtime/context/compaction.js";
+import { ResourceLoader } from "../../../src/pi-runtime/resources/resource-loader.js";
 import {
   JsonEventWriter,
   parseJsonEvents,
@@ -17,6 +18,7 @@ import { SessionManager as RuntimeSessionManager } from "../../../src/pi-runtime
 import { ToolExecutor, type ToolCall } from "../../../src/pi-runtime/tools/executor.js";
 import { createRuntimeApp } from "../src/app.js";
 import { resolveConfig } from "../src/config/config.js";
+import { SessionManager as ProjectSessionManager } from "../src/session/session-manager.js";
 import { runProductionExample } from "../../../sessions/zh/s11-production-coding-agent/main.js";
 import { runIntegrationRuntimeExample } from "../../../sessions/zh/s14-integration-runtime/main.js";
 
@@ -68,7 +70,7 @@ async function createFixture(): Promise<{
   );
   await writeFile(
     join(workspaceRoot, ".pi", "extensions", "ask-question.ts"),
-    "export default {};\n",
+    "export default { name: 'ask-question', setup(api) { api.registerCommand('ask-question', async (args) => `fixture:${args}`); } };\n",
     "utf8",
   );
   await writeFile(
@@ -102,19 +104,26 @@ describe("runtime-integrated coding agent", () => {
     expect(lines.join("\n")).toContain("Final diff: files=0 Usage: input=8 output=4");
   });
 
-  it("runs the S14 offline integration matrix without credentials", async () => {
-    const result = await runIntegrationRuntimeExample(() => undefined);
+  it("runs the S14 offline integration matrix with synthetic auth", async () => {
+    const lines: string[] = [];
+    const result = await runIntegrationRuntimeExample((...values) => {
+      lines.push(values.map(String).join(" "));
+    });
 
     expect(result).toEqual(
       expect.objectContaining({
         provider: "offline/fixture-model",
+        authProfileId: "offline-fixture-profile",
         usageTotalTokens: 7,
+        redactedTelemetry: { apiKey: "[REDACTED]", label: "fixture" },
         jsonEventCount: 2,
         mcpTool: "mcp-ok",
         containerNetwork: "none",
-        credentialsRequired: false,
+        credentialsRequired: true,
       }),
     );
+    expect(JSON.stringify(result.redactedTelemetry)).not.toContain("s14-");
+    expect(lines.join("\n")).not.toContain("s14-");
     expect(result.rpcResponseCount).toBeGreaterThanOrEqual(2);
     expect(result.sdkEventCount).toBeGreaterThan(0);
     expect(result.parallelReadResults.slice(-2)).toEqual(["A", "B"]);
@@ -167,10 +176,99 @@ describe("runtime-integrated coding agent", () => {
 
     expect(app.resourceLoader.getIndex()?.skills).toEqual([]);
     expect(app.resourceLoader.getIndex()?.extensions).toEqual([]);
+    expect(app.extensionHost.commands()).not.toContain("ask-question");
     expect(app.resourceLoader.getIndex()?.diagnostics).toEqual(
       expect.arrayContaining([expect.objectContaining({ type: "trust" })]),
     );
     await app.close();
+  });
+
+  it("persists runtime tree and compaction state across close and reopen", async () => {
+    const fixture = await createFixture();
+    const app = await createRuntimeApp({
+      config: resolveConfig([
+        "--workspace",
+        fixture.workspaceRoot,
+        "--session-root",
+        fixture.sessionRoot,
+      ]),
+      provider: new DeterministicProvider(),
+      resourceOptions: { trust: "never" },
+    });
+    const runtime = app.sessionManager.runtime("persisted-tree");
+    const root = runtime.appendMessage({
+      role: "user",
+      content: "persisted root",
+      timestamp: 1,
+    });
+    new CompactionManager(runtime).compact(
+      {
+        summary: "persisted summary",
+        firstKeptEntryId: root,
+        tokensBefore: 10,
+        retainedTail: [{ role: "user", content: "persisted tail", timestamp: 2 }],
+      },
+      { id: "persisted-compaction", timestamp: "2026-01-01T00:00:00.000Z" },
+    );
+    await app.close();
+
+    const reopenedManager = new ProjectSessionManager({
+      root: fixture.sessionRoot,
+      cwd: fixture.workspaceRoot,
+    });
+    const reopened = reopenedManager.runtime("persisted-tree");
+    expect(reopened.getEntry("persisted-compaction")).toMatchObject({
+      type: "compaction",
+      summary: "persisted summary",
+    });
+    expect(reopened.buildSessionContext().messages).toContainEqual(
+      expect.objectContaining({ role: "user", content: "persisted tail" }),
+    );
+  });
+
+  it("loads trusted discovered extensions and cleans them up with the runtime host", async () => {
+    const fixture = await createFixture();
+    const app = await createRuntimeApp({
+      config: resolveConfig(["--workspace", fixture.workspaceRoot]),
+      provider: new DeterministicProvider(),
+      resourceOptions: {
+        projectRoot: fixture.workspaceRoot,
+        trust: { cwd: fixture.workspaceRoot, decision: "always" },
+      },
+    });
+
+    expect(app.resourceLoader.getIndex()?.extensions).toHaveLength(1);
+    expect(app.extensionHost.commands()).toContain("ask-question");
+    await expect(app.extensionHost.executeCommand("ask-question", "ok")).resolves.toBe(
+      "fixture:ok",
+    );
+    await app.close();
+    expect(app.extensionHost.commands()).not.toContain("ask-question");
+  });
+
+  it("closes discovered resources when runtime composition fails", async () => {
+    const fixture = await createFixture();
+    let closed = false;
+    const resourceLoader = new ResourceLoader({
+      cwd: fixture.workspaceRoot,
+      runtimeResources: [
+        {
+          close: () => {
+            closed = true;
+          },
+        },
+      ],
+    });
+
+    await expect(
+      createRuntimeApp({
+        config: resolveConfig(["--workspace", fixture.workspaceRoot]),
+        resourceLoader,
+        providerId: "missing-provider",
+        resourceOptions: { trust: "never" },
+      }),
+    ).rejects.toThrow("Provider is not registered");
+    expect(closed).toBe(true);
   });
 
   it("forks a tree session and restores a retained compaction tail", () => {
@@ -322,4 +420,123 @@ describe("runtime-integrated coding agent", () => {
       events.filter((event) => event.type === "end").map((event) => event.id),
     ).toEqual(["read-a", "read-b", "write"]);
   });
+
+  it("reports provider and tool failures through the composed runtime", async () => {
+    const fixture = await createFixture();
+    const providerErrorApp = await createRuntimeApp({
+      config: resolveConfig(["--workspace", fixture.workspaceRoot]),
+      provider: {
+        async *stream(): AsyncIterable<StreamEvent> {
+          throw new Error("provider boom");
+          yield* [] as StreamEvent[];
+        },
+      },
+      resourceOptions: { trust: "never" },
+    });
+    const providerEvents = await collect(providerErrorApp.run("provider failure"));
+    expect(providerEvents).toContainEqual(
+      expect.objectContaining({ type: "error", message: "provider boom" }),
+    );
+    await providerErrorApp.close();
+
+    const toolErrorApp = await createRuntimeApp({
+      config: resolveConfig(["--workspace", fixture.workspaceRoot]),
+      provider: new ScriptedToolProvider(),
+      registry: {
+        schemas: () => [],
+        execute: async () => {
+          throw new Error("tool boom");
+        },
+      },
+      resourceOptions: { trust: "never" },
+    });
+    const toolEvents = await collect(toolErrorApp.run("tool failure"));
+    expect(toolEvents).toContainEqual(
+      expect.objectContaining({
+        type: "tool-result",
+        isError: true,
+        result: "tool boom",
+      }),
+    );
+    await toolErrorApp.close();
+  });
+
+  it("aborts an active composed runtime prompt through RPC", async () => {
+    const fixture = await createFixture();
+    const provider = new BlockingProvider();
+    const app = await createRuntimeApp({
+      config: resolveConfig(["--workspace", fixture.workspaceRoot]),
+      provider,
+      resourceOptions: { trust: "never" },
+    });
+    const session = await createAgentSession({
+      app,
+      sessionManager: app.sessionManager,
+      resourceLoader: app.resourceLoader,
+      workspaceRoot: fixture.workspaceRoot,
+      sessionRoot: fixture.sessionRoot,
+      sessionId: "rpc-abort",
+    });
+    const rpc = new RpcServer({ session });
+    const prompt = collect(
+      rpc.handleLine(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "prompt",
+          params: { task: "wait" },
+        }),
+      ),
+    );
+    await provider.started;
+    const abort = await collect(
+      rpc.handleLine(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "abort" })),
+    );
+    expect(abort).toContainEqual(
+      expect.objectContaining({ id: 2, result: { aborted: true } }),
+    );
+    await expect(prompt).resolves.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ jsonrpc: "2.0", method: "event" }),
+      ]),
+    );
+    await session.close();
+  });
 });
+
+class ScriptedToolProvider implements ModelProvider {
+  public async *stream(): AsyncIterable<StreamEvent> {
+    yield {
+      type: "tool-call",
+      id: "tool-error",
+      name: "broken-tool",
+      arguments: "{}",
+    };
+    yield { type: "done", reason: "tool_calls" };
+  }
+}
+
+class BlockingProvider implements ModelProvider {
+  public readonly started: Promise<void>;
+  private releaseStarted!: () => void;
+
+  public constructor() {
+    this.started = new Promise((resolve) => {
+      this.releaseStarted = resolve;
+    });
+  }
+
+  public async *stream(
+    _request: unknown,
+    signal?: AbortSignal,
+  ): AsyncIterable<StreamEvent> {
+    this.releaseStarted();
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = (): void => reject(signal?.reason ?? new Error("aborted"));
+      signal?.addEventListener("abort", onAbort, { once: true });
+      if (signal?.aborted) onAbort();
+      else void resolve;
+    });
+    yield { type: "done", reason: "stop" };
+  }
+}

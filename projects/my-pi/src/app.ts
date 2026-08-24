@@ -1,4 +1,5 @@
 import type { ModelProvider, ModelRequest } from "../../../src/llm/provider.js";
+import { pathToFileURL } from "node:url";
 import type { ModelStreamEvent, StreamEvent } from "../../../src/protocol/events.js";
 import type { ToolDefinition } from "../../../src/protocol/messages.js";
 import {
@@ -64,6 +65,8 @@ import {
   type JsonEventSink,
 } from "../../../src/pi-runtime/transport/json-events.js";
 import { ToolExecutor } from "../../../src/pi-runtime/tools/executor.js";
+
+type ExtensionSetup = (api: ExtensionAPI) => void | Promise<void>;
 
 export interface CreateAppOptions {
   config: AppConfig;
@@ -246,98 +249,158 @@ export async function createRuntimeApp(
       cwd: options.config.workspaceRoot,
       ...options.resourceOptions,
     });
-  if (resourceLoader.getIndex() === undefined) {
-    await resourceLoader.discover({
-      cwd: options.config.workspaceRoot,
-      ...options.resourceOptions,
-    });
-  }
+  try {
+    if (resourceLoader.getIndex() === undefined) {
+      await resourceLoader.discover({
+        cwd: options.config.workspaceRoot,
+        ...options.resourceOptions,
+      });
+    }
 
-  const modelRegistry = options.modelRegistry ?? new ModelRegistry();
-  const providerRegistry =
-    options.providerRegistry ?? new ProviderRegistry(modelRegistry, options.auth);
-  const providerId = options.providerId ?? "runtime";
-  let provider = options.provider;
-  if (provider !== undefined && providerRegistry.get(providerId) === undefined) {
-    if (
-      modelRegistry.select({ provider: providerId, id: options.config.model }) ===
-      undefined
-    ) {
-      modelRegistry.register({
-        provider: providerId,
-        id: options.config.model,
-        capabilities: {
-          inputTypes: ["text"],
-          toolCalling: true,
-          thinking: false,
-          contextWindow: options.config.contextBudgetTokens,
-          maxTokens: options.config.contextBudgetTokens,
-          pricing: {},
+    const modelRegistry = options.modelRegistry ?? new ModelRegistry();
+    const providerRegistry =
+      options.providerRegistry ?? new ProviderRegistry(modelRegistry, options.auth);
+    const providerId = options.providerId ?? "runtime";
+    let provider = options.provider;
+    if (provider !== undefined && providerRegistry.get(providerId) === undefined) {
+      if (
+        modelRegistry.select({ provider: providerId, id: options.config.model }) ===
+        undefined
+      ) {
+        modelRegistry.register({
+          provider: providerId,
+          id: options.config.model,
+          capabilities: {
+            inputTypes: ["text"],
+            toolCalling: true,
+            thinking: false,
+            contextWindow: options.config.contextBudgetTokens,
+            maxTokens: options.config.contextBudgetTokens,
+            pricing: {},
+          },
+        });
+      }
+      providerRegistry.register({
+        id: providerId,
+        requiresAuth: false,
+        adapter: {
+          protocol: "runtime-direct",
+          create: () => provider!,
         },
       });
     }
-    providerRegistry.register({
-      id: providerId,
-      requiresAuth: false,
-      adapter: {
-        protocol: "runtime-direct",
-        create: () => provider!,
+    if (provider === undefined) {
+      const resolved = await providerRegistry.resolveRequest({
+        provider: providerId,
+        model: options.config.model,
+        request: { messages: [] },
+      });
+      provider = resolved.modelProvider;
+    }
+
+    const sessionManager =
+      options.sessionManager ??
+      new SessionManager({
+        root: options.config.sessionRoot,
+        cwd: options.config.workspaceRoot,
+      });
+    const contextLoader =
+      options.contextLoader ?? new ContextFileLoader(options.contextOptions);
+    const toolExecutor = options.toolExecutor ?? new ToolExecutor();
+    const registry =
+      options.registry ?? createFinalToolRegistry(options.config.workspaceRoot);
+    const planner =
+      options.planner ??
+      new Planner({
+        allowedTools: () => registry.schemas(),
+        contextFileLoader: contextLoader,
+        skillSources: () => resourceLoader.getIndex()?.skills ?? [],
+      });
+    const discoveredExtensions = await loadResourceExtensions(
+      resourceLoader.getIndex()?.extensions ?? [],
+    );
+    const application = createApp({
+      ...options,
+      config: options.config,
+      provider,
+      planner,
+      sessionManager,
+      registry,
+      extensions: [...discoveredExtensions, ...(options.extensions ?? [])],
+    });
+    const extensionHost =
+      application.runtimeExtensionHost ??
+      new RuntimeExtensionHost({ ...options.extensionHostOptions });
+    const jsonEventWriter = new JsonEventWriter({ sink: options.jsonSink });
+
+    return {
+      ...application,
+      resourceLoader,
+      providerRegistry,
+      extensionHost,
+      toolExecutor,
+      runtimeSessionManager: sessionManager.runtime("runtime"),
+      jsonEventWriter,
+      close: async () => {
+        await extensionHost.close("runtime-app-closed");
+        await resourceLoader.close();
       },
-    });
-  }
-  if (provider === undefined) {
-    const resolved = await providerRegistry.resolveRequest({
-      provider: providerId,
-      model: options.config.model,
-      request: { messages: [] },
-    });
-    provider = resolved.modelProvider;
-  }
-
-  const sessionManager =
-    options.sessionManager ??
-    new SessionManager({
-      root: options.config.sessionRoot,
-      cwd: options.config.workspaceRoot,
-    });
-  const contextLoader =
-    options.contextLoader ?? new ContextFileLoader(options.contextOptions);
-  const toolExecutor = options.toolExecutor ?? new ToolExecutor();
-  const registry =
-    options.registry ?? createFinalToolRegistry(options.config.workspaceRoot);
-  const planner =
-    options.planner ??
-    new Planner({
-      allowedTools: () => registry.schemas(),
-      contextFileLoader: contextLoader,
-      skillSources: () => resourceLoader.getIndex()?.skills ?? [],
-    });
-  const application = createApp({
-    ...options,
-    config: options.config,
-    provider,
-    planner,
-    sessionManager,
-    registry,
-  });
-  const extensionHost =
-    application.runtimeExtensionHost ??
-    new RuntimeExtensionHost({ ...options.extensionHostOptions });
-  const jsonEventWriter = new JsonEventWriter({ sink: options.jsonSink });
-
-  return {
-    ...application,
-    resourceLoader,
-    providerRegistry,
-    extensionHost,
-    toolExecutor,
-    runtimeSessionManager: sessionManager.runtime("runtime"),
-    jsonEventWriter,
-    close: async () => {
-      await extensionHost.close("runtime-app-closed");
+    };
+  } catch (error) {
+    try {
       await resourceLoader.close();
-    },
-  };
+    } catch (cleanupError) {
+      throw new AggregateError(
+        [error, cleanupError],
+        "Runtime app setup cleanup failed",
+      );
+    }
+    throw error;
+  }
+}
+
+async function loadResourceExtensions(
+  descriptors: readonly {
+    name: string;
+    path: string;
+    trust: "trusted" | "untrusted";
+  }[],
+): Promise<ExtensionFactory[]> {
+  const extensions: ExtensionFactory[] = [];
+  for (const descriptor of descriptors) {
+    if (descriptor.trust !== "trusted") continue;
+    const module = (await import(pathToFileURL(descriptor.path).href)) as Record<
+      string,
+      unknown
+    >;
+    const candidate = module.default ?? module.extension ?? module;
+    if (typeof candidate === "function") {
+      extensions.push({ name: descriptor.name, setup: candidate as ExtensionSetup });
+      continue;
+    }
+    if (isExtensionDefinition(candidate)) {
+      extensions.push({
+        name: candidate.name ?? descriptor.name,
+        setup: candidate.setup,
+        ...(candidate.close === undefined ? {} : { close: candidate.close }),
+      });
+      continue;
+    }
+    throw new TypeError(`Resource extension ${descriptor.path} has no setup function`);
+  }
+  return extensions;
+}
+
+function isExtensionDefinition(value: unknown): value is {
+  name?: string;
+  setup: ExtensionSetup;
+  close?: () => void | Promise<void>;
+} {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { setup?: unknown }).setup === "function"
+  );
 }
 
 class ExtensionToolRegistry implements ToolRegistry {

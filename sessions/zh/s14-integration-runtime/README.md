@@ -4,7 +4,7 @@
 fixture 验证完整边界：
 
 - `createRuntimeApp` 组合 `SessionManager`、`ResourceLoader`、`ProviderRegistry`、`ExtensionHost`、`ToolExecutor` 和 JSON event sink。
-- `ProviderRegistry` 使用不需要凭据的 `offline` provider，`UsageTracker` 生成 token、cost 和 context usage summary。
+- `ProviderRegistry` 使用需要 auth 的 `offline` provider 和临时内存 profile；profile 只含合成凭据，`UsageTracker` 生成 token、cost 和 context usage summary，并对 telemetry 做 redaction。
 - JSON event writer、两次 JSON-RPC 请求和 SDK subscription 都驱动同一个 `RuntimeApp`。
 - `ToolExecutor` 的两个 read calls 并行执行，fake MCP 验证 namespace/discovery/call，container policy 只渲染 argv。
 - Core Agent Loop 不使用 MCP、sub-agent 或 plan mode；外部 adapter 只在显式边界被调用。
@@ -17,7 +17,7 @@ npm run s14
 npm test -- projects/my-pi/test/runtime-integration.test.ts
 ```
 
-默认命令只创建临时目录，不读取凭据、不访问网络、不启动进程、Docker/OpenShell 或 TUI。
+默认命令只创建临时目录和合成内存凭据，不读取外部凭据、不访问网络、不启动进程、Docker/OpenShell 或 TUI。
 输出和 fixture 都是确定性的，适合离线 CI。
 
 ## 手工 Smoke 边界
