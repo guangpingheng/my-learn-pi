@@ -265,18 +265,10 @@ function calculateCost(records: StoredUsageRecord[], precision: number): UsageCo
     .map(([name]) => `${name} price is unknown`)
     .filter((diagnostic) => unknown.has(diagnostic));
   return {
-    input: unknown.has("input price is unknown")
-      ? undefined
-      : round(raw.input, precision),
-    output: unknown.has("output price is unknown")
-      ? undefined
-      : round(raw.output, precision),
-    cacheRead: unknown.has("cacheRead price is unknown")
-      ? undefined
-      : round(raw.cacheRead, precision),
-    cacheWrite: unknown.has("cacheWrite price is unknown")
-      ? undefined
-      : round(raw.cacheWrite, precision),
+    input: unknown.has("input price is unknown") ? undefined : raw.input,
+    output: unknown.has("output price is unknown") ? undefined : raw.output,
+    cacheRead: unknown.has("cacheRead price is unknown") ? undefined : raw.cacheRead,
+    cacheWrite: unknown.has("cacheWrite price is unknown") ? undefined : raw.cacheWrite,
     total:
       diagnostics.length === 0
         ? round(raw.input + raw.output + raw.cacheRead + raw.cacheWrite, precision)
@@ -386,6 +378,8 @@ function isSensitiveKey(key: string | undefined): boolean {
     normalized === "secret" ||
     normalized === "password" ||
     normalized === "key" ||
+    normalized === "credential" ||
+    normalized === "credentials" ||
     normalized === "headers" ||
     normalized === "prompt" ||
     normalized === "prompts" ||

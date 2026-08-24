@@ -302,7 +302,7 @@ describe("S14 provider runtime", () => {
       cacheWriteTokens: 1,
       totalTokens: 25,
       cost: {
-        input: 0.000033,
+        input: (3 * 2.5) / 1_000_000 + (10 * 2.5) / 1_000_000,
         output: 0.00009,
         cacheRead: 0.000002,
         cacheWrite: 0.000001,
@@ -444,13 +444,13 @@ describe("S14 provider runtime", () => {
       pricing: {
         inputPerMillion: 600_000,
         outputPerMillion: 600_000,
-        cacheReadPerMillion: 600_000,
-        cacheWritePerMillion: 600_000,
+        cacheReadPerMillion: 0,
+        cacheWritePerMillion: 0,
       },
     });
 
     expect(tracker.summary()).toMatchObject({
-      cost: { input: 1, output: 1, cacheRead: 1, cacheWrite: 1, total: 2 },
+      cost: { input: 0.6, output: 0.6, cacheRead: 0, cacheWrite: 0, total: 1 },
       context: {
         latestTokens: 1_200,
         contextWindow: 1_000,
@@ -478,7 +478,13 @@ describe("S14 provider runtime", () => {
       prompt: "private prompt",
       files: ["/private/file"],
       sessionPrivate: { content: "session content", note: "private note" },
-      nested: { accessToken: "oauth-secret", content: "session content", ok: true },
+      nested: {
+        accessToken: "oauth-secret",
+        credential: { token: "nested-credential-token" },
+        credentials: { apiKey: "nested-credentials-key" },
+        content: "session content",
+        ok: true,
+      },
     });
 
     expect(redacted).toEqual({
@@ -497,7 +503,13 @@ describe("S14 provider runtime", () => {
       prompt: "[REDACTED]",
       files: "[REDACTED]",
       sessionPrivate: "[REDACTED]",
-      nested: { accessToken: "[REDACTED]", content: "[REDACTED]", ok: true },
+      nested: {
+        accessToken: "[REDACTED]",
+        credential: "[REDACTED]",
+        credentials: "[REDACTED]",
+        content: "[REDACTED]",
+        ok: true,
+      },
     });
   });
 });
