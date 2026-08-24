@@ -101,7 +101,79 @@ describe("S14 parallel tool execution", () => {
     ).toEqual(["read-1", "read-2"]);
     expect(
       events.filter((event) => event.type === "end").map((event) => event.id),
-    ).toEqual(["read-2", "read-1"]);
+    ).toEqual(["read-1", "read-2"]);
+  });
+
+  it("times out a signal-ignorant handler and releases its lane", async () => {
+    const started: string[] = [];
+    const events = await collect(
+      new ToolExecutor({ readConcurrency: 1, timeoutMs: 5 }).executeBatch(
+        [
+          {
+            id: "never",
+            name: "never",
+            kind: "read",
+            execute: async () => {
+              started.push("never");
+              return new Promise(() => undefined);
+            },
+          },
+          {
+            id: "after-timeout",
+            name: "after-timeout",
+            kind: "read",
+            execute: async () => {
+              started.push("after-timeout");
+              return "released";
+            },
+          },
+        ],
+        {},
+      ),
+    );
+
+    expect(started).toEqual(["never", "after-timeout"]);
+    expect(events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "never",
+          type: "end",
+          status: "failed",
+          error: expect.objectContaining({ code: "timeout" }),
+        }),
+        expect.objectContaining({ id: "after-timeout", status: "completed" }),
+      ]),
+    );
+  });
+
+  it("serializes persistence even when results complete concurrently", async () => {
+    let activePersistence = 0;
+    let peakPersistence = 0;
+    const persisted: string[] = [];
+
+    const events = await collect(
+      new ToolExecutor({
+        persist: async (call) => {
+          activePersistence += 1;
+          peakPersistence = Math.max(peakPersistence, activePersistence);
+          await new Promise((resolve) => setTimeout(resolve, 2));
+          persisted.push(call.id);
+          activePersistence -= 1;
+        },
+      }).executeBatch(
+        [
+          { id: "first", name: "first", kind: "read", execute: async () => "first" },
+          { id: "second", name: "second", kind: "read", execute: async () => "second" },
+        ],
+        {},
+      ),
+    );
+
+    expect(persisted).toEqual(["first", "second"]);
+    expect(peakPersistence).toBe(1);
+    expect(
+      events.filter((event) => event.type === "end").map((event) => event.id),
+    ).toEqual(["first", "second"]);
   });
 
   it("excludes writes from reads and keeps writes in source order", async () => {
@@ -199,6 +271,39 @@ describe("S14 parallel tool execution", () => {
     );
   });
 
+  it("terminates a signal-ignorant active handler after cancellation", async () => {
+    const controller = new AbortController();
+    const eventsPromise = collect(
+      new ToolExecutor({ readConcurrency: 1 }).executeBatch(
+        [
+          {
+            id: "never-cancelled",
+            name: "never-cancelled",
+            kind: "read",
+            execute: async () => new Promise(() => undefined),
+          },
+          {
+            id: "not-spawned",
+            name: "not-spawned",
+            kind: "read",
+            execute: async () => "must not run",
+          },
+        ],
+        { signal: controller.signal },
+      ),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    controller.abort("cancel batch");
+
+    const events = await eventsPromise;
+    expect(events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "never-cancelled", status: "cancelled" }),
+        expect.objectContaining({ id: "not-spawned", status: "cancelled" }),
+      ]),
+    );
+  });
+
   it("honors a termination hint and reports updates", async () => {
     const updates: string[] = [];
     const calls: ToolCall[] = [
@@ -255,6 +360,131 @@ describe("S14 parallel tool execution", () => {
     await expect(lane.run("invalid" as never, () => "nope")).rejects.toThrow(
       "Unknown execution lane",
     );
+  });
+
+  it("collects failures by default and supports deterministic fail-fast", async () => {
+    const collectStarted: string[] = [];
+    const collected = await collect(
+      new ToolExecutor({ readConcurrency: 1 }).executeBatch(
+        [
+          {
+            id: "fail",
+            name: "fail",
+            kind: "read",
+            execute: async () => {
+              throw new Error("failed");
+            },
+          },
+          {
+            id: "continues",
+            name: "continues",
+            kind: "read",
+            execute: async () => {
+              collectStarted.push("continues");
+              return "ok";
+            },
+          },
+        ],
+        {},
+      ),
+    );
+    expect(collected).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "fail", status: "failed" }),
+        expect.objectContaining({ id: "continues", status: "completed" }),
+      ]),
+    );
+    expect(collectStarted).toEqual(["continues"]);
+
+    const failFastStarted: string[] = [];
+    const failFast = await collect(
+      new ToolExecutor({ readConcurrency: 1, failurePolicy: "fail-fast" }).executeBatch(
+        [
+          {
+            id: "fail-fast",
+            name: "fail-fast",
+            kind: "read",
+            execute: async () => {
+              throw new Error("failed");
+            },
+          },
+          {
+            id: "blocked",
+            name: "blocked",
+            kind: "read",
+            execute: async () => {
+              failFastStarted.push("blocked");
+              return "must not run";
+            },
+          },
+        ],
+        {},
+      ),
+    );
+    expect(failFastStarted).toEqual([]);
+    expect(failFast).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "fail-fast", status: "failed" }),
+        expect.objectContaining({ id: "blocked", status: "cancelled" }),
+      ]),
+    );
+  });
+
+  it("rejects malformed and duplicate calls before dispatch", async () => {
+    let dispatched = false;
+    const events = await collect(
+      new ToolExecutor().executeBatch(
+        [
+          null as never,
+          { name: "missing-id", kind: "read", execute: async () => "no" } as never,
+          {
+            id: "duplicate",
+            name: "first",
+            kind: "read",
+            execute: async () => {
+              dispatched = true;
+              return "no";
+            },
+          },
+          {
+            id: "duplicate",
+            name: "second",
+            kind: "read",
+            execute: async () => "no",
+          },
+        ],
+        {},
+      ),
+    );
+
+    expect(dispatched).toBe(false);
+    expect(events.filter((event) => event.type === "start")).toEqual([]);
+    expect(events.filter((event) => event.type === "end")).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: null,
+          status: "failed",
+          error: expect.objectContaining({ code: "invalid-call" }),
+        }),
+        expect.objectContaining({
+          id: "duplicate",
+          status: "failed",
+          error: expect.objectContaining({ code: "duplicate-call-id" }),
+        }),
+      ]),
+    );
+    expect(events.filter((event) => event.type === "end")).toHaveLength(4);
+    const emptyId = await collect(
+      new ToolExecutor().executeBatch(
+        [{ id: "", name: "bad", kind: "read", execute: async () => "no" }],
+        {},
+      ),
+    );
+    expect(emptyId[0]).toMatchObject({
+      type: "end",
+      id: "",
+      error: { code: "invalid-call" },
+    });
   });
 });
 
@@ -315,6 +545,122 @@ describe("S14 fake MCP adapter", () => {
     ).toBe(true);
   });
 
+  it("correlates one response to one safe request id", async () => {
+    const wrongIdServer = new FakeMcpServer({
+      responseTransform: (request, response) => {
+        if (request.method !== "tools/call") return response;
+        const parsed = JSON.parse(response) as Record<string, unknown>;
+        parsed.id = "wrong-id";
+        return `${JSON.stringify(parsed)}\n`;
+      },
+    });
+    wrongIdServer.registerTool({
+      name: "lookup",
+      inputSchema: { type: "object" },
+      execute: async () => "ok",
+    });
+    const wrongIdAdapter = new FakeMcpAdapter({
+      server: wrongIdServer,
+      namespace: "wrong",
+    });
+    await wrongIdAdapter.connect();
+    await expect(wrongIdAdapter.execute("wrong.lookup", {})).rejects.toMatchObject({
+      code: "protocol",
+    });
+
+    const multipleServer = new FakeMcpServer({
+      responseTransform: (request, response) =>
+        request.method === "tools/call" ? [response, response] : response,
+    });
+    multipleServer.registerTool({
+      name: "lookup",
+      inputSchema: { type: "object" },
+      execute: async () => "ok",
+    });
+    const multipleAdapter = new FakeMcpAdapter({
+      server: multipleServer,
+      namespace: "multiple",
+    });
+    await multipleAdapter.connect();
+    await expect(multipleAdapter.execute("multiple.lookup", {})).rejects.toMatchObject({
+      code: "protocol",
+    });
+
+    await expect(
+      multipleServer.receive(
+        `${JSON.stringify({ jsonrpc: "2.0", id: true, method: "tools/list" })}\n`,
+      ),
+    ).rejects.toMatchObject({ code: "protocol" });
+  });
+
+  it("validates discovery schemas, supports scalar cancellation ids, and closes safely", async () => {
+    const malformedServer = new FakeMcpServer({
+      responseTransform: (request, response) => {
+        if (request.method !== "tools/list") return response;
+        const parsed = JSON.parse(response) as { result: { tools: unknown[] } };
+        parsed.result.tools.push({ name: "malformed", inputSchema: "not-an-object" });
+        return `${JSON.stringify(parsed)}\n`;
+      },
+    });
+    malformedServer.registerTool({
+      name: "valid",
+      inputSchema: { type: "object" },
+      execute: async () => "ok",
+    });
+    const malformedAdapter = new FakeMcpAdapter({
+      server: malformedServer,
+      namespace: "schema",
+    });
+    await malformedAdapter.connect();
+    await expect(malformedAdapter.discover()).rejects.toMatchObject({
+      code: "protocol",
+    });
+
+    const cancellationServer = new FakeMcpServer();
+    const cancellation = deferred<unknown>();
+    cancellationServer.registerTool({
+      name: "wait",
+      inputSchema: { type: "object" },
+      execute: (_input, { signal }) => {
+        signal.addEventListener("abort", () => cancellation.resolve(undefined), {
+          once: true,
+        });
+        return cancellation.promise;
+      },
+    });
+    const response = cancellationServer.receive(
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        id: 7,
+        method: "tools/call",
+        params: { name: "wait", arguments: {} },
+      })}\n`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    await cancellationServer.receive(
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        method: "notifications/cancelled",
+        params: { requestId: 7 },
+      })}\n`,
+    );
+    await expect(response).resolves.toContain('"code":"cancelled"');
+
+    const closeServer = new FakeMcpServer({ failClose: true });
+    const closeAdapter = new FakeMcpAdapter({
+      server: closeServer,
+      namespace: "close",
+    });
+    await closeAdapter.connect();
+    await expect(
+      Promise.all([closeAdapter.close(), closeAdapter.close()]),
+    ).resolves.toEqual([undefined, undefined]);
+    await expect(closeAdapter.close()).resolves.toBeUndefined();
+    await expect(closeAdapter.discover()).rejects.toMatchObject({
+      code: "not-connected",
+    });
+  });
+
   it("exposes server failures as structured MCP errors", async () => {
     const server = new FakeMcpServer();
     server.registerTool({
@@ -343,6 +689,7 @@ describe("S14 container adapter contract", () => {
     network: "none" as const,
     user: "1000:1000",
     timeoutMs: 10_000,
+    capabilities: { drop: ["ALL"] },
   };
 
   it("renders validated Docker capabilities without shell interpolation", () => {
@@ -358,6 +705,8 @@ describe("S14 container adapter contract", () => {
       "type=bind,source=/workspace/project,target=/workspace,readonly",
       "--stop-timeout",
       "10",
+      "--cap-drop",
+      "ALL",
       "node:22",
       "node",
       "-e",
@@ -395,6 +744,27 @@ describe("S14 container adapter contract", () => {
     await expect(adapter.prepare({ ...policy, timeoutMs: 0 })).rejects.toBeInstanceOf(
       ContainerPolicyError,
     );
+    await expect(
+      adapter.prepare({
+        ...policy,
+        mount: { ...policy.mount, source: "/workspace/../bad" },
+      }),
+    ).rejects.toBeInstanceOf(ContainerPolicyError);
+    await expect(
+      adapter.prepare({
+        ...policy,
+        mount: { ...policy.mount, target: "/workspace,bad" },
+      }),
+    ).rejects.toBeInstanceOf(ContainerPolicyError);
+    await expect(
+      adapter.prepare({ ...policy, image: "-bad-image" }),
+    ).rejects.toBeInstanceOf(ContainerPolicyError);
+    await expect(adapter.exec({ id: "-bad-id" }, ["node"])).rejects.toBeInstanceOf(
+      ContainerPolicyError,
+    );
+    await expect(
+      adapter.exec({ id: "container-1" }, ["node", "\n"]),
+    ).rejects.toBeInstanceOf(ContainerPolicyError);
     expect(runner.run).toHaveBeenCalledTimes(3);
   });
 });

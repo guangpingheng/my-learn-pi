@@ -58,16 +58,18 @@ export class McpAdapterError extends Error {
   }
 }
 
-interface RequestMessage {
+export type McpRequestId = string | number | null;
+
+export interface RequestMessage {
   jsonrpc: "2.0";
-  id?: string | number;
+  id?: McpRequestId;
   method: string;
   params?: Record<string, unknown>;
 }
 
-interface ResponseMessage {
+export interface ResponseMessage {
   jsonrpc: "2.0";
-  id: string | number;
+  id: McpRequestId;
   result?: unknown;
   error?: { code: string; message: string };
 }
@@ -75,6 +77,16 @@ interface ResponseMessage {
 export function encodeMcpMessage(message: RequestMessage | ResponseMessage): string {
   return `${JSON.stringify(message)}\n`;
 }
+
+export interface FakeMcpServerOptions {
+  responseTransform?: (
+    request: RequestMessage,
+    response: string,
+  ) => string | readonly string[];
+  failClose?: boolean;
+}
+
+type McpResponseFrame = string | readonly string[];
 
 export function decodeMcpMessage(frame: string): RequestMessage | ResponseMessage {
   if (!frame.endsWith("\n") || frame.slice(0, -1).includes("\n")) {
@@ -88,11 +100,14 @@ export function decodeMcpMessage(frame: string): RequestMessage | ResponseMessag
     if (!isRecord(message) || message.jsonrpc !== "2.0") {
       throw new Error("invalid message");
     }
-    if (typeof message.method === "string") return message as unknown as RequestMessage;
     if (
-      (typeof message.id === "string" || typeof message.id === "number") &&
-      ("result" in message || "error" in message)
+      typeof message.method === "string" &&
+      (!Object.prototype.hasOwnProperty.call(message, "id") ||
+        isMcpRequestId(message.id))
     ) {
+      return message as unknown as RequestMessage;
+    }
+    if (isMcpRequestId(message.id) && ("result" in message || "error" in message)) {
       return message as unknown as ResponseMessage;
     }
     throw new Error("invalid message");
@@ -106,7 +121,15 @@ export class FakeMcpServer {
   public readonly receivedFrames: string[] = [];
   private readonly tools = new Map<string, FakeMcpTool>();
   private readonly active = new Map<string, AbortController>();
+  private readonly responseTransform:
+    FakeMcpServerOptions["responseTransform"] | undefined;
+  private readonly failClose: boolean;
   private connected = true;
+
+  public constructor(options: FakeMcpServerOptions = {}) {
+    this.responseTransform = options.responseTransform;
+    this.failClose = options.failClose ?? false;
+  }
 
   public registerTool(tool: FakeMcpTool): void {
     if (!tool.name || typeof tool.execute !== "function") {
@@ -125,7 +148,7 @@ export class FakeMcpServer {
     this.connected = true;
   }
 
-  public async receive(frame: string): Promise<string | undefined> {
+  public async receive(frame: string): Promise<McpResponseFrame | undefined> {
     this.receivedFrames.push(frame);
     const message = decodeMcpMessage(frame);
     if (!isRequestMessage(message))
@@ -135,23 +158,33 @@ export class FakeMcpServer {
     if (message.id === undefined) {
       if (message.method === "notifications/cancelled") {
         const requestId = message.params?.requestId;
-        if (typeof requestId === "string")
-          this.active.get(requestId)?.abort("cancelled");
+        if (
+          Object.prototype.hasOwnProperty.call(message.params ?? {}, "requestId") &&
+          !isMcpRequestId(requestId)
+        ) {
+          throw new McpAdapterError("protocol", "Invalid MCP cancellation request id");
+        }
+        if (isMcpRequestId(requestId))
+          this.active.get(idKey(requestId))?.abort("cancelled");
+      } else if (message.method === "notifications/close" && this.failClose) {
+        throw new McpAdapterError("protocol", "MCP close notification failed");
       }
       return undefined;
     }
 
     try {
       const result = await this.handleRequest(message);
-      return encodeMcpMessage({ jsonrpc: "2.0", id: message.id, result });
+      const response = encodeMcpMessage({ jsonrpc: "2.0", id: message.id, result });
+      return this.responseTransform?.(message, response) ?? response;
     } catch (error) {
       const messageText = error instanceof Error ? error.message : "MCP tool failed";
       const code = error instanceof McpAdapterError ? error.code : "tool-failed";
-      return encodeMcpMessage({
+      const response = encodeMcpMessage({
         jsonrpc: "2.0",
         id: message.id,
         error: { code, message: messageText },
       });
+      return this.responseTransform?.(message, response) ?? response;
     }
   }
 
@@ -178,12 +211,18 @@ export class FakeMcpServer {
       throw new McpAdapterError("protocol", "Tool name is required");
     const tool = this.tools.get(name);
     if (!tool) throw new McpAdapterError("unknown-tool", `Unknown MCP tool: ${name}`);
+    if (message.id === undefined) {
+      throw new McpAdapterError("protocol", "Tool calls require a request id");
+    }
     const controller = new AbortController();
-    const requestId = String(message.id);
+    const requestId = idKey(message.id);
     this.active.set(requestId, controller);
     try {
       const input = isRecord(message.params?.arguments) ? message.params.arguments : {};
       const content = await tool.execute(input, { signal: controller.signal });
+      if (controller.signal.aborted) {
+        throw new McpAdapterError("cancelled", "MCP tool cancelled");
+      }
       return { content, isError: false } satisfies McpToolResult;
     } catch (error) {
       if (controller.signal.aborted)
@@ -209,6 +248,7 @@ export class FakeMcpAdapter implements McpAdapter {
   private readonly onEvent: FakeMcpAdapterOptions["onEvent"];
   private nextId = 1;
   private connected = false;
+  private closePromise: Promise<void> | undefined;
 
   public constructor(options: FakeMcpAdapterOptions) {
     if (!options.namespace) throw new TypeError("MCP namespace is required");
@@ -221,13 +261,20 @@ export class FakeMcpAdapter implements McpAdapter {
   public async connect(signal?: AbortSignal): Promise<void> {
     await this.request("initialize", {}, signal);
     this.connected = true;
+    this.closePromise = undefined;
   }
 
   public async discover(): Promise<McpToolSchema[]> {
     this.ensureConnected();
     const result = await this.request("tools/list", {});
-    const tools = isRecord(result) && Array.isArray(result.tools) ? result.tools : [];
-    return tools.filter(isSchema).map((tool) => ({
+    if (
+      !isRecord(result) ||
+      !Array.isArray(result.tools) ||
+      !result.tools.every(isSchema)
+    ) {
+      throw new McpAdapterError("protocol", "Invalid MCP discovery schema");
+    }
+    return result.tools.map((tool) => ({
       ...tool,
       name: `${this.namespace}.${tool.name}`,
       namespace: this.namespace,
@@ -264,9 +311,17 @@ export class FakeMcpAdapter implements McpAdapter {
   }
 
   public async close(): Promise<void> {
+    if (this.closePromise) return this.closePromise;
     if (!this.connected) return;
-    await this.notify("notifications/close", {});
     this.connected = false;
+    this.closePromise = (async () => {
+      try {
+        await this.notify("notifications/close", {});
+      } catch {
+        // Closing is terminal even when the peer rejects its notification.
+      }
+    })();
+    return this.closePromise;
   }
 
   private async request(
@@ -296,14 +351,40 @@ export class FakeMcpAdapter implements McpAdapter {
       const frameResponse = await Promise.race([responsePromise, cancellation]);
       if (!frameResponse)
         throw new McpAdapterError("protocol", "MCP request had no response");
-      const response = decodeMcpMessage(frameResponse) as ResponseMessage;
-      if (response.error) {
+      const frames = Array.isArray(frameResponse) ? frameResponse : [frameResponse];
+      if (frames.length !== 1) {
         throw new McpAdapterError(
-          isMcpErrorCode(response.error.code) ? response.error.code : "protocol",
-          response.error.message,
+          "protocol",
+          "MCP request returned multiple responses",
         );
       }
-      return response.result;
+      const decoded = decodeMcpMessage(frames[0] as string);
+      if (isRequestMessage(decoded) || decoded.id !== id) {
+        throw new McpAdapterError("protocol", "MCP response id does not match request");
+      }
+      const hasResult = Object.prototype.hasOwnProperty.call(decoded, "result");
+      const hasError = Object.prototype.hasOwnProperty.call(decoded, "error");
+      if (hasResult === hasError) {
+        throw new McpAdapterError(
+          "protocol",
+          "MCP response needs exactly one result or error",
+        );
+      }
+      if (hasError) {
+        const error = decoded.error;
+        if (
+          !error ||
+          typeof error.code !== "string" ||
+          typeof error.message !== "string"
+        ) {
+          throw new McpAdapterError("protocol", "Invalid MCP error response");
+        }
+        throw new McpAdapterError(
+          isMcpErrorCode(error.code) ? error.code : "protocol",
+          error.message,
+        );
+      }
+      return decoded.result;
     } catch (error) {
       if (error instanceof McpAdapterError && error.code === "disconnected") {
         this.connected = false;
@@ -317,7 +398,12 @@ export class FakeMcpAdapter implements McpAdapter {
   }
 
   private async notify(method: string, params: Record<string, unknown>): Promise<void> {
-    await this.server.receive(encodeMcpMessage({ jsonrpc: "2.0", method, params }));
+    const response = await this.server.receive(
+      encodeMcpMessage({ jsonrpc: "2.0", method, params }),
+    );
+    if (response !== undefined) {
+      throw new McpAdapterError("protocol", "MCP notification returned a response");
+    }
   }
 
   private async cancel(id: string): Promise<void> {
@@ -335,9 +421,24 @@ function isSchema(value: unknown): value is McpToolSchema {
   return (
     isRecord(value) &&
     typeof value.name === "string" &&
+    value.name.length > 0 &&
+    (!Object.prototype.hasOwnProperty.call(value, "description") ||
+      typeof value.description === "string") &&
     isRecord(value.inputSchema) &&
-    Object.values(value.inputSchema).every((item) => item === null || isJsonValue(item))
+    isJsonValue(value.inputSchema)
   );
+}
+
+function isMcpRequestId(value: unknown): value is McpRequestId {
+  return (
+    value === null ||
+    typeof value === "string" ||
+    (typeof value === "number" && Number.isFinite(value))
+  );
+}
+
+function idKey(value: McpRequestId): string {
+  return JSON.stringify(value);
 }
 
 function isRequestMessage(

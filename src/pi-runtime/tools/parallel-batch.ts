@@ -2,6 +2,14 @@ import { ExecutionLane, type ExecutionKind } from "./execution-lanes.js";
 
 export type ToolExecutionKind = ExecutionKind;
 export type TerminationHint = "continue" | "stop";
+export type ToolFailurePolicy = "collect" | "fail-fast";
+export type ToolBatchErrorCode =
+  | "invalid-call"
+  | "duplicate-call-id"
+  | "preflight-failed"
+  | "timeout"
+  | "cancelled"
+  | "handler-failed";
 
 export interface ToolExecutionContext {
   signal: AbortSignal;
@@ -15,6 +23,7 @@ export interface ToolBatchContext extends Omit<
   "signal"
 > {
   signal?: AbortSignal;
+  timeoutMs?: number;
 }
 
 export interface ToolCall<TResult = unknown> {
@@ -32,7 +41,7 @@ export type ToolLifecycleEvent<TResult = unknown> =
   | {
       type: "start";
       index: number;
-      id: string;
+      id: string | null;
       name: string;
       kind: ToolExecutionKind;
     }
@@ -46,7 +55,7 @@ export type ToolLifecycleEvent<TResult = unknown> =
   | {
       type: "end";
       index: number;
-      id: string;
+      id: string | null;
       name: string;
       kind: ToolExecutionKind;
       status: "completed" | "failed" | "cancelled" | "skipped";
@@ -58,11 +67,23 @@ export type ToolLifecycleEvent<TResult = unknown> =
 export interface ParallelBatchOptions {
   lane?: ExecutionLane;
   readConcurrency?: number;
+  timeoutMs?: number;
+  failurePolicy?: ToolFailurePolicy;
   persist?: (
     call: ToolCall,
     result: unknown,
     context: ToolExecutionContext,
   ) => void | Promise<void>;
+}
+
+export class ToolBatchError extends Error {
+  public readonly code: ToolBatchErrorCode;
+
+  public constructor(code: ToolBatchErrorCode, message: string, cause?: unknown) {
+    super(message, cause === undefined ? undefined : { cause });
+    this.name = "ToolBatchError";
+    this.code = code;
+  }
 }
 
 class BatchSkippedError extends Error {
@@ -72,22 +93,38 @@ class BatchSkippedError extends Error {
   }
 }
 
-class BatchCancelledError extends Error {
-  public constructor(reason: unknown) {
-    super(typeof reason === "string" ? reason : "Tool batch cancelled");
-    this.name = "AbortError";
-  }
-}
-
 export async function* runParallelBatch(
   calls: readonly ToolCall[],
   batchContext: ToolBatchContext = {},
   options: ParallelBatchOptions = {},
 ): AsyncIterable<ToolLifecycleEvent> {
+  if (!Array.isArray(calls)) {
+    throw new ToolBatchError("invalid-call", "Tool batch must be an array");
+  }
+  const timeoutMs = options.timeoutMs ?? batchContext.timeoutMs;
+  validateTimeout(timeoutMs);
+  const failurePolicy = options.failurePolicy ?? "collect";
+  validateFailurePolicy(failurePolicy);
+  const preflightErrors = preflight(calls);
+  if (preflightErrors) {
+    for (const [index, call] of calls.entries()) {
+      const error =
+        preflightErrors[index] ??
+        new ToolBatchError("preflight-failed", "Batch preflight failed");
+      yield createEndEvent(call, index, "failed", error);
+    }
+    return;
+  }
+
   const lane =
     options.lane ?? new ExecutionLane({ readConcurrency: options.readConcurrency });
-  const controller = new AbortController();
-  const signal = batchContext.signal ?? controller.signal;
+  const batchController = new AbortController();
+  const parentSignal = batchContext.signal;
+  const abortParent = (): void => batchController.abort(parentSignal?.reason);
+  if (parentSignal?.aborted) abortParent();
+  else parentSignal?.addEventListener("abort", abortParent, { once: true });
+
+  const signal = batchController.signal;
   const context: ToolExecutionContext = {
     signal,
     requestId: batchContext.requestId,
@@ -96,10 +133,9 @@ export async function* runParallelBatch(
   };
   let stopped = false;
   let completed = 0;
-  let done = false;
   const results: Array<{ call: ToolCall; result: unknown } | null | undefined> = [];
-  let nextToPersist = 0;
-  let persistenceError: unknown;
+  const updates: string[][] = calls.map(() => []);
+  const endEvents: Array<Extract<ToolLifecycleEvent, { type: "end" }> | undefined> = [];
   const eventQueue: ToolLifecycleEvent[] = [];
   let wake: (() => void) | undefined;
 
@@ -109,52 +145,40 @@ export async function* runParallelBatch(
     wake = undefined;
   };
 
-  const persistReady = async (): Promise<void> => {
-    while (!persistenceError && results[nextToPersist] !== undefined) {
-      const ready = results[nextToPersist];
-      results[nextToPersist] = undefined;
-      nextToPersist += 1;
-      if (ready && options.persist)
-        await options.persist(ready.call, ready.result, context);
-    }
-  };
-
   const schedule = async (call: ToolCall, index: number): Promise<void> => {
-    if (!isValidToolCall(call)) {
-      push({
-        type: "end",
-        index,
-        id: String(call.id),
-        name: String(call.name),
-        kind: call.kind,
-        status: "failed",
-        error: new TypeError("Invalid tool call"),
-      });
-      completed += 1;
-      results[index] = null;
-      if (completed === calls.length) {
-        done = true;
-        wake?.();
-        wake = undefined;
-      }
-      return;
-    }
-
+    let executionActive = true;
     try {
       const result = await lane.run(call.kind, async () => {
-        if (stopped) throw new BatchSkippedError();
-        if (signal.aborted) throw new BatchCancelledError(signal.reason);
-        push({ type: "start", index, id: call.id, name: call.name, kind: call.kind });
-        if (call.update) {
-          await call.update(
-            (message) =>
-              push({ type: "update", index, id: call.id, name: call.name, message }),
-            context,
+        try {
+          return await runWithDeadline(
+            async () => {
+              if (stopped) throw new BatchSkippedError();
+              if (signal.aborted) throw cancellationError(signal.reason);
+              push({
+                type: "start",
+                index,
+                id: call.id,
+                name: call.name,
+                kind: call.kind,
+              });
+              if (call.update) {
+                await call.update((message) => {
+                  if (executionActive) updates[index]?.push(message);
+                }, context);
+              }
+              return call.execute(context);
+            },
+            signal,
+            timeoutMs,
           );
+        } catch (error) {
+          if (failurePolicy === "fail-fast" && !(error instanceof BatchSkippedError)) {
+            batchController.abort(error);
+          }
+          throw error;
         }
-        return call.execute(context);
       });
-      if (signal.aborted) throw new BatchCancelledError(signal.reason);
+      if (signal.aborted) throw cancellationError(signal.reason);
       const terminationHint = getTerminationHint(result);
       if (
         terminationHint === "stop" &&
@@ -163,7 +187,7 @@ export async function* runParallelBatch(
         stopped = true;
       }
       results[index] = { call, result };
-      push({
+      endEvents[index] = {
         type: "end",
         index,
         id: call.id,
@@ -172,29 +196,24 @@ export async function* runParallelBatch(
         status: "completed",
         result,
         terminationHint,
-      });
+      };
     } catch (error) {
       const skipped = error instanceof BatchSkippedError;
-      const cancelled = signal.aborted || error instanceof BatchCancelledError;
-      push({
+      const cancelled = isCancellation(error);
+      results[index] = null;
+      endEvents[index] = {
         type: "end",
         index,
         id: call.id,
         name: call.name,
         kind: call.kind,
         status: skipped ? "skipped" : cancelled ? "cancelled" : "failed",
-        error,
-      });
-      results[index] = null;
+        error: normalizeToolError(error),
+      };
     } finally {
+      executionActive = false;
       completed += 1;
-      try {
-        await persistReady();
-      } catch (error) {
-        persistenceError = error;
-      }
       if (completed === calls.length) {
-        done = true;
         wake?.();
         wake = undefined;
       }
@@ -202,9 +221,8 @@ export async function* runParallelBatch(
   };
 
   for (const [index, call] of calls.entries()) void schedule(call, index);
-  if (calls.length === 0) done = true;
 
-  while (!done || eventQueue.length > 0) {
+  while (completed < calls.length || eventQueue.length > 0) {
     if (eventQueue.length === 0) {
       await new Promise<void>((resolve) => {
         wake = resolve;
@@ -215,7 +233,188 @@ export async function* runParallelBatch(
       if (event) yield event;
     }
   }
-  if (persistenceError) throw persistenceError;
+
+  for (let index = 0; index < calls.length; index += 1) {
+    const end = endEvents[index];
+    if (!end) continue;
+    for (const message of updates[index] ?? []) {
+      push({ type: "update", index, id: end.id as string, name: end.name, message });
+    }
+    const ready = results[index];
+    if (ready && end.status === "completed" && options.persist) {
+      try {
+        await options.persist(ready.call, ready.result, context);
+      } catch (error) {
+        end.status = "failed";
+        end.error = new ToolBatchError(
+          "handler-failed",
+          `Persistence failed for tool "${end.name}"`,
+          error,
+        );
+      }
+    }
+    push(end);
+    while (eventQueue.length > 0) {
+      const event = eventQueue.shift();
+      if (event) yield event;
+    }
+  }
+
+  parentSignal?.removeEventListener("abort", abortParent);
+}
+
+function preflight(
+  calls: readonly ToolCall[],
+): Array<ToolBatchError | undefined> | undefined {
+  const errors: Array<ToolBatchError | undefined> = [];
+  const firstById = new Map<string, number>();
+  let hasError = false;
+  for (const [index, call] of calls.entries()) {
+    if (!isValidToolCall(call)) {
+      errors[index] = new ToolBatchError("invalid-call", "Malformed tool call");
+      hasError = true;
+      continue;
+    }
+    const first = firstById.get(call.id);
+    if (first !== undefined) {
+      const error = new ToolBatchError(
+        "duplicate-call-id",
+        `Duplicate tool call id: ${call.id}`,
+      );
+      errors[index] = error;
+      errors[first] = error;
+      hasError = true;
+    } else {
+      firstById.set(call.id, index);
+    }
+  }
+  if (!hasError) return undefined;
+  for (let index = 0; index < calls.length; index += 1) {
+    if (!errors[index]) {
+      errors[index] = new ToolBatchError("preflight-failed", "Batch preflight failed");
+    }
+  }
+  return errors;
+}
+
+function createEndEvent(
+  call: ToolCall,
+  index: number,
+  status: "failed" | "cancelled" | "skipped",
+  error: ToolBatchError,
+): Extract<ToolLifecycleEvent, { type: "end" }> {
+  return {
+    type: "end",
+    index,
+    id: getCallId(call),
+    name: getCallName(call),
+    kind: getCallKind(call),
+    status,
+    error,
+  };
+}
+
+function runWithDeadline<T>(
+  operation: () => T | Promise<T>,
+  signal: AbortSignal,
+  timeoutMs: number | undefined,
+): Promise<T> {
+  const operationPromise = Promise.resolve().then(operation);
+  void operationPromise.catch(() => undefined);
+  if (timeoutMs === undefined) {
+    return raceWithSignal(operationPromise, signal);
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      finishReject(
+        new ToolBatchError("timeout", `Tool execution exceeded ${timeoutMs}ms`),
+      );
+    }, timeoutMs);
+    const onAbort = (): void => finishReject(cancellationError(signal.reason));
+    const finish = (): void => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+    };
+    const finishResolve = (value: T): void => {
+      if (settled) return;
+      settled = true;
+      finish();
+      resolve(value);
+    };
+    const finishReject = (error: unknown): void => {
+      if (settled) return;
+      settled = true;
+      finish();
+      reject(error);
+    };
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+    operationPromise.then(finishResolve, finishReject);
+  });
+}
+
+function raceWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const onAbort = (): void => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener("abort", onAbort);
+      reject(cancellationError(signal.reason));
+    };
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+function cancellationError(reason: unknown): ToolBatchError {
+  return new ToolBatchError(
+    "cancelled",
+    typeof reason === "string" ? reason : "Tool batch cancelled",
+  );
+}
+
+function isCancellation(error: unknown): boolean {
+  return error instanceof ToolBatchError && error.code === "cancelled";
+}
+
+function normalizeToolError(error: unknown): unknown {
+  if (error instanceof ToolBatchError) return error;
+  return new ToolBatchError(
+    "handler-failed",
+    error instanceof Error ? error.message : "Tool execution failed",
+    error,
+  );
+}
+
+function validateTimeout(timeoutMs: number | undefined): void {
+  if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 1)) {
+    throw new RangeError("timeoutMs must be a positive integer");
+  }
+}
+
+function validateFailurePolicy(policy: string): void {
+  if (policy !== "collect" && policy !== "fail-fast") {
+    throw new RangeError(`Unknown batch failure policy: ${policy}`);
+  }
 }
 
 function isValidToolCall(call: ToolCall): boolean {
@@ -223,14 +422,34 @@ function isValidToolCall(call: ToolCall): boolean {
     typeof call === "object" &&
     call !== null &&
     typeof call.id === "string" &&
+    call.id.length > 0 &&
     typeof call.name === "string" &&
+    call.name.length > 0 &&
     (call.kind === "read" || call.kind === "write") &&
     typeof call.execute === "function"
   );
 }
 
+function getCallId(call: ToolCall): string | null {
+  return isRecord(call) && typeof call.id === "string" ? call.id : null;
+}
+
+function getCallName(call: ToolCall): string {
+  return isRecord(call) && typeof call.name === "string" ? call.name : "<invalid>";
+}
+
+function getCallKind(call: ToolCall): ToolExecutionKind {
+  return isRecord(call) && (call.kind === "read" || call.kind === "write")
+    ? call.kind
+    : "read";
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function getTerminationHint(value: unknown): TerminationHint | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
-  const hint = (value as { terminationHint?: unknown }).terminationHint;
+  if (!isRecord(value)) return undefined;
+  const hint = value.terminationHint;
   return hint === "continue" || hint === "stop" ? hint : undefined;
 }
