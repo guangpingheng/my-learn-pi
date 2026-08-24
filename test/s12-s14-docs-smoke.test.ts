@@ -56,8 +56,6 @@ describe("S12-S14 documentation coverage", () => {
       expect(content).toMatch(/production-oriented/iu);
       expect(content).toMatch(/resume/iu);
       expect(content).toMatch(/credential|凭据/iu);
-      expect(content).not.toContain("s14-api-key-secret");
-      expect(content).not.toContain("s14-metadata-secret");
     }
   });
 

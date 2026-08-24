@@ -177,7 +177,10 @@ describe("S14 provider runtime", () => {
 
   it("resolves OpenAI-compatible and non-OpenAI adapters without conflating protocols", async () => {
     const auth = new AuthStore({
-      env: { OPENAI_API_KEY: "openai-env", FAKE_JSON_ACCESS_TOKEN: "oauth-token" },
+      env: {
+        OPENAI_API_KEY: "fixture-value-env",
+        FAKE_JSON_ACCESS_TOKEN: "fixture-value-oauth",
+      },
     });
     const modelRegistry = new ModelRegistry(models);
     const fakeSeen: { protocol?: string; token?: string } = {};
@@ -202,7 +205,10 @@ describe("S14 provider runtime", () => {
 
     expect(openai.modelProvider.constructor.name).toBe("OpenAICompatibleProvider");
     expect(fake.modelProvider).not.toBe(openai.modelProvider);
-    expect(fakeSeen).toEqual({ protocol: "fake-json-v1", token: "oauth-token" });
+    expect(fakeSeen).toEqual({
+      protocol: "fake-json-v1",
+      token: "fixture-value-oauth",
+    });
     expect(fake.capabilities).toEqual(models[1]!.capabilities);
     expect(openai.providerMetadata).toEqual({ family: "openai-compatible" });
     expect(openai.modelMetadata).toEqual(models[0]!.metadata);
@@ -243,28 +249,36 @@ describe("S14 provider runtime", () => {
       id: "profile-1",
       provider: "fake-json",
       type: "api-key",
-      apiKey: "profile-secret",
+      apiKey: "fixture-value-profile",
     };
     const store = new AuthStore({
-      env: { FAKE_JSON_API_KEY: "env-secret" },
+      env: { FAKE_JSON_API_KEY: "fixture-value-env" },
       profiles: [profile],
     });
     const envResolved = await store.resolve("fake-json");
-    expect(envResolved).toMatchObject({ type: "api-key", apiKey: "env-secret" });
-    expect(JSON.stringify(envResolved)).not.toContain("env-secret");
+    expect(envResolved).toMatchObject({ type: "api-key", apiKey: "fixture-value-env" });
+    expect(JSON.stringify(envResolved)).not.toContain("fixture-value-env");
 
     const oauthResolved = await new AuthStore({
       env: {},
       oauth: {
         async resolve(provider) {
           return provider === "fake-json"
-            ? { id: "oauth-1", provider, type: "oauth", accessToken: "oauth-secret" }
+            ? {
+                id: "oauth-1",
+                provider,
+                type: "oauth",
+                accessToken: "fixture-value-oauth",
+              }
             : undefined;
         },
       },
     }).resolve("fake-json");
-    expect(oauthResolved).toMatchObject({ type: "oauth", accessToken: "oauth-secret" });
-    expect(JSON.stringify(oauthResolved)).not.toContain("oauth-secret");
+    expect(oauthResolved).toMatchObject({
+      type: "oauth",
+      accessToken: "fixture-value-oauth",
+    });
+    expect(JSON.stringify(oauthResolved)).not.toContain("fixture-value-oauth");
   });
 
   it("aggregates token, cache, rounded cost, and context-window telemetry", () => {
@@ -281,7 +295,7 @@ describe("S14 provider runtime", () => {
       contextWindow: 1_000,
       updateMode: "delta",
       pricing: models[0]!.capabilities.pricing,
-      metadata: { prompt: "do not retain", apiKey: "secret" },
+      metadata: { prompt: "do not retain", apiKey: "fixture-value-metadata" },
     });
     tracker.record({
       provider: "openai",
@@ -322,7 +336,7 @@ describe("S14 provider runtime", () => {
     const telemetry = tracker.redactedTelemetry();
     expect(telemetry).toHaveLength(2);
     expect(JSON.stringify(telemetry)).not.toContain("do not retain");
-    expect(JSON.stringify(telemetry)).not.toContain("secret");
+    expect(JSON.stringify(telemetry)).not.toContain("fixture-value-metadata");
     expect(telemetry[0]).toMatchObject({ provider: "openai", model: "gpt-teaching" });
   });
 
@@ -464,24 +478,27 @@ describe("S14 provider runtime", () => {
   it("redacts secrets and session content recursively from telemetry payloads", () => {
     const redacted = redactTelemetry({
       provider: "fake-json",
-      apiKey: "sk-test",
-      APIKEY: "upper-api-key",
-      authToken: "auth-token",
-      refreshToken: "refresh-token",
-      token: "token-value",
-      authHeader: "Bearer auth-header",
-      authorization: "Bearer token",
-      SECRET: "upper-secret",
-      Password: "password-value",
-      key: "key-value",
-      headers: { "x-api-key": "header-key", Authorization: "header-auth" },
+      apiKey: "fixture-value-a",
+      APIKEY: "fixture-value-b",
+      authToken: "fixture-value-c",
+      refreshToken: "fixture-value-d",
+      token: "fixture-value-e",
+      authHeader: "Bearer fixture-value-m",
+      authorization: "Bearer fixture-value-f",
+      SECRET: "fixture-value-g",
+      Password: "fixture-value-n",
+      key: "fixture-value-o",
+      headers: {
+        "x-api-key": "fixture-value-h",
+        Authorization: "fixture-value-i",
+      },
       prompt: "private prompt",
       files: ["/private/file"],
       sessionPrivate: { content: "session content", note: "private note" },
       nested: {
-        accessToken: "oauth-secret",
-        credential: { token: "nested-credential-token" },
-        credentials: { apiKey: "nested-credentials-key" },
+        accessToken: "fixture-value-j",
+        credential: { token: "fixture-value-k" },
+        credentials: { apiKey: "fixture-value-l" },
         content: "session content",
         ok: true,
       },

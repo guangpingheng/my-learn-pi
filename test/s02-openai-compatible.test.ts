@@ -96,7 +96,7 @@ describe("OpenAI-compatible provider", () => {
         ]),
       );
     const provider = new OpenAICompatibleProvider({
-      apiKey: "test-key",
+      apiKey: "fixture-value-a",
       baseUrl: "https://example.test/v1/",
       model: "test-model",
       fetch: fetchMock,
@@ -123,7 +123,7 @@ describe("OpenAI-compatible provider", () => {
         method: "POST",
         headers: {
           accept: "text/event-stream",
-          authorization: "Bearer test-key",
+          authorization: "Bearer fixture-value-a",
           "content-type": "application/json",
         },
       }),
@@ -166,7 +166,7 @@ describe("OpenAI-compatible provider", () => {
         ]),
       );
     const provider = new OpenAICompatibleProvider({
-      apiKey: "test-key",
+      apiKey: "fixture-value-a",
       baseUrl: "https://example.test/v1",
       model: "test-model",
       fetch: fetchMock,
@@ -204,7 +204,7 @@ describe("OpenAI-compatible provider", () => {
       .fn<typeof fetch>()
       .mockResolvedValue(new Response("unauthorized", { status: 401 }));
     const provider = new OpenAICompatibleProvider({
-      apiKey: "bad-key",
+      apiKey: "fixture-value-invalid",
       baseUrl: "https://example.test/v1",
       model: "test-model",
       fetch: fetchMock,
@@ -223,7 +223,7 @@ describe("OpenAI-compatible provider", () => {
       throw new DOMException("The operation was aborted", "AbortError");
     });
     const provider = new OpenAICompatibleProvider({
-      apiKey: "test-key",
+      apiKey: "fixture-value-a",
       baseUrl: "https://example.test/v1",
       model: "test-model",
       fetch: fetchMock,

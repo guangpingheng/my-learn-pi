@@ -10,18 +10,20 @@ describe("runtime foundation", () => {
   });
 
   it("rejects an environment without a model", () => {
-    expect(() => loadEnv({ OPENAI_API_KEY: "test-key" })).toThrow("OPENAI_MODEL");
+    expect(() => loadEnv({ OPENAI_API_KEY: "fixture-value-a" })).toThrow(
+      "OPENAI_MODEL",
+    );
   });
 
   it("uses the OpenAI base URL default and copies only supported settings", () => {
     expect(
       loadEnv({
-        OPENAI_API_KEY: "test-key",
+        OPENAI_API_KEY: "fixture-value-a",
         OPENAI_MODEL: "gpt-test",
         UNRELATED_SETTING: "ignored",
       }),
     ).toEqual({
-      apiKey: "test-key",
+      apiKey: "fixture-value-a",
       baseUrl: "https://api.openai.com/v1",
       model: "gpt-test",
     });

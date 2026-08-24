@@ -90,8 +90,8 @@ export async function runIntegrationRuntimeExample(
         id: "offline-fixture-profile",
         provider: "offline",
         type: "api-key",
-        apiKey: "s14-api-key-secret",
-        metadata: { apiKey: "s14-metadata-secret", label: "fixture" },
+        apiKey: "fixture-value-profile",
+        metadata: { apiKey: "fixture-value-metadata", label: "fixture" },
       },
     ],
   });
@@ -146,7 +146,7 @@ export async function runIntegrationRuntimeExample(
         },
         contextTokens: 7,
         contextWindow: 4_096,
-        metadata: { apiKey: "s14-telemetry-secret", label: "fixture" },
+        metadata: { apiKey: "fixture-value-telemetry", label: "fixture" },
       });
       const usageSummary = usage.summary("s14");
       const redactedTelemetry = usage.redactedTelemetry()[0]?.metadata ?? {};

@@ -167,8 +167,8 @@ describe("S14 JSON transport", () => {
       type: "extension-ui-request",
       request: {
         title: "private prompt",
-        apiKey: "secret-key",
-        authorization: "Bearer secret-token",
+        apiKey: "fixture-value-a",
+        authorization: "Bearer fixture-value-b",
       },
     });
 
@@ -331,19 +331,19 @@ describe("S14 JSON-RPC transport", () => {
     const session = fakeSession();
     const state = session.getState();
     state.settings = {
-      apiKey: "secret-key",
-      authorization: "Bearer secret-token",
+      apiKey: "fixture-value-a",
+      authorization: "Bearer fixture-value-b",
       prompt: "private prompt",
     };
     state.resources = { privateSession: { content: "private content" } };
-    state.error = "request failed with Bearer secret-token";
+    state.error = "request failed with Bearer fixture-value-b";
     session.getState = () => structuredClone(state);
     const server = new RpcServer({ session });
 
     const result = await collect(server.handleLine(request(22, "session.get")));
     const encoded = JSON.stringify(result);
-    expect(encoded).not.toContain("secret-key");
-    expect(encoded).not.toContain("secret-token");
+    expect(encoded).not.toContain("fixture-value-a");
+    expect(encoded).not.toContain("fixture-value-b");
     expect(encoded).not.toContain("private prompt");
     expect(encoded).not.toContain("private content");
   });
@@ -447,8 +447,8 @@ describe("S14 CLI transport modes", () => {
               id: "rpc-ui-1",
               title: "private prompt text",
               payload: {
-                token: "plain-token",
-                nested: { accessToken: "nested-token" },
+                token: "fixture-value-c",
+                nested: { accessToken: "fixture-value-d" },
               },
             });
             yield { type: "done", reason: "stop" };
@@ -496,7 +496,7 @@ describe("S14 CLI transport modes", () => {
             await options.extensionHostOptions?.uiRequestSink?.({
               id: "ui-1",
               title: "private prompt",
-              payload: { apiKey: "secret-key" },
+              payload: { apiKey: "fixture-value-a" },
             });
             yield { type: "done", reason: "stop" };
           },
