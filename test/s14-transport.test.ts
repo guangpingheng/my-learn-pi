@@ -430,6 +430,57 @@ describe("S14 CLI transport modes", () => {
     expect(lines).toContainEqual({ jsonrpc: "2.0", id: 30, result: { ok: true } });
   });
 
+  it("redacts RPC extension UI titles and generic token fields", async () => {
+    const root = await temporaryDirectory();
+    const output: string[] = [];
+    const stdout = new PassThrough();
+    stdout.on("data", (chunk: Buffer) => output.push(chunk.toString("utf8")));
+
+    const code = await runCli(["--mode", "rpc", "--workspace", root], {
+      interactive: false,
+      provider: new FakeProvider([]),
+      input: Readable.from([`${request(32, "prompt", { task: "run" })}\n`]),
+      createApp: (options) =>
+        ({
+          run: async function* () {
+            await options.extensionHostOptions?.uiRequestSink?.({
+              id: "rpc-ui-1",
+              title: "private prompt text",
+              payload: {
+                token: "plain-token",
+                nested: { accessToken: "nested-token" },
+              },
+            });
+            yield { type: "done", reason: "stop" };
+          },
+        }) as never,
+      stdout,
+      stderr: new PassThrough(),
+      signalHandlers: { on: () => undefined, off: () => undefined },
+    });
+
+    const lines = output
+      .join("")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(code).toBe(0);
+    expect(lines).toContainEqual({
+      jsonrpc: "2.0",
+      method: "extension-ui-request",
+      params: {
+        request: {
+          id: "rpc-ui-1",
+          title: "[REDACTED]",
+          payload: {
+            token: "[REDACTED]",
+            nested: { accessToken: "[REDACTED]" },
+          },
+        },
+      },
+    });
+  });
+
   it("keeps every JSON CLI record replayable, including extension UI fallback", async () => {
     const root = await temporaryDirectory();
     const output: string[] = [];

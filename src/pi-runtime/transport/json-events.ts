@@ -24,7 +24,7 @@ export class JsonEventWriter {
   }
 
   public write(event: unknown): string {
-    const sanitized = sanitizeEvent(event);
+    const sanitized = sanitizeJsonEvent(event);
     if (sanitized === undefined)
       throw new TypeError("Event does not match the JSON event schema");
     const encoded = JSON.stringify(sanitized);
@@ -94,7 +94,7 @@ export function isJsonEvent(value: unknown): value is JsonEvent {
   );
 }
 
-function sanitizeEvent(value: unknown): JsonEvent | undefined {
+export function sanitizeJsonEvent(value: unknown): JsonEvent | undefined {
   if (
     isPlainObject(value) &&
     value.type === "extension-ui-request" &&
@@ -143,7 +143,7 @@ function redactRequest(value: unknown): JsonValue | undefined {
 function isSensitiveKey(key: string | undefined): boolean {
   return (
     key !== undefined &&
-    /(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth(?:orization|header|token)?|bearer|secret|password|credential|private|prompt)/iu.test(
+    /(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth(?:orization|header|token)?|bearer|token|secret|password|credential|private|prompt)/iu.test(
       key,
     )
   );

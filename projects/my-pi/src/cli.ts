@@ -18,8 +18,8 @@ import { RpcServer } from "../../../src/pi-runtime/transport/rpc-server.js";
 import { createAgentSession } from "../../../src/pi-runtime/transport/sdk.js";
 import {
   JsonEventWriter,
-  redactJson,
   redactText,
+  sanitizeJsonEvent,
 } from "../../../src/pi-runtime/transport/json-events.js";
 
 const modes = ["explain", "edit", "implement", "json", "rpc"] as const;
@@ -307,10 +307,17 @@ export async function runCli(
           (!tui && (parsed.json || parsed.mode === "rpc")
             ? async (request: CustomUIRequest) => {
                 if (parsed.mode === "rpc") {
+                  const event = sanitizeJsonEvent({
+                    type: "extension-ui-request",
+                    request,
+                  });
                   writeJson(output, {
                     jsonrpc: "2.0",
                     method: "extension-ui-request",
-                    params: { request: redactJson(request) ?? {} },
+                    params: {
+                      request:
+                        event?.type === "extension-ui-request" ? event.request : {},
+                    },
                   });
                 } else {
                   writeJsonEvent(output, { type: "extension-ui-request", request });
