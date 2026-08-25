@@ -24,6 +24,7 @@ import {
   type ResourceLoaderOptions,
 } from "../resources/resource-loader.js";
 import type { AppSettings } from "../resources/settings.js";
+import type { UsageSummary } from "../providers/usage.js";
 
 export type AgentSessionListener = (event: StreamEvent) => void | Promise<void>;
 
@@ -38,6 +39,7 @@ export interface AgentSessionState {
   model: { provider?: string; id: string };
   models: ModelDefinition[];
   error?: string;
+  usage?: UsageSummary;
 }
 
 export interface AgentSession {
@@ -115,7 +117,9 @@ export async function createAgentSession(
       ? new InMemorySessionManager()
       : new SessionManager({ root: sessionRoot }));
   const sessionId = options.sessionId ?? `sdk-${randomUUID()}`;
-  const sessionHandle = await sessionManager.startOrResume(sessionId);
+  const sessionHandle = options.app?.runtimeSessionFactory
+    ? options.app.runtimeSessionFactory(sessionId)
+    : await sessionManager.startOrResume(sessionId);
   const recovered = await sessionHandle.recover();
   if (!options.app && !options.provider) {
     await disposeOnCreateFailure(resources);
@@ -147,6 +151,9 @@ export async function createAgentSession(
     resources: index ?? {},
     model: { provider: options.providerId, id: config.model },
     models,
+    ...(application.usageTracker === undefined
+      ? {}
+      : { usage: application.usageTracker.summary(sessionId) }),
   };
   const listeners = new Set<AgentSessionListener>();
   let active: Promise<void> | undefined;
@@ -246,6 +253,9 @@ export async function createAgentSession(
         prompted = true;
         output.push(event);
         state.events.push(event);
+        if (application.usageTracker) {
+          state.usage = application.usageTracker.summary(sessionId);
+        }
         for (const listener of [...listeners]) await listener(event);
         await options.eventSink?.(event);
       }

@@ -61,36 +61,35 @@ export function decodeLine(line: string): SessionEntry {
 export async function readSession(
   input: AsyncIterable<string>,
 ): Promise<SessionDocument> {
-  let buffer = "";
-  let lineNumber = 0;
-  let document: SessionDocument | undefined;
-
+  let contents = "";
   for await (const chunk of input) {
-    buffer += chunk;
-    let separator = buffer.indexOf("\n");
-    while (separator !== -1) {
-      const line = buffer.slice(0, separator);
-      buffer = buffer.slice(separator + 1);
-      lineNumber += 1;
-      document = parseCompleteLine(line, lineNumber, document);
-      separator = buffer.indexOf("\n");
-    }
+    contents += chunk;
   }
+  return decodeSessionText(contents);
+}
 
-  if (buffer.length > 0) {
+export function decodeSessionText(contents: string): SessionDocument {
+  let document: SessionDocument | undefined;
+  const lines = contents.split("\n");
+  for (const [index, line] of lines.entries()) {
+    const isTerminalEmptyLine = index === lines.length - 1 && line === "";
+    if (isTerminalEmptyLine) continue;
     try {
-      document = parseCompleteLine(buffer, lineNumber + 1, document);
+      document = parseCompleteLine(line, index + 1, document);
     } catch (error) {
-      if (isIncompleteJsonError(buffer, error)) {
+      if (
+        index === lines.length - 1 &&
+        !contents.endsWith("\n") &&
+        isIncompleteJsonError(line, error)
+      ) {
         if (!document) {
           throw error;
         }
-        return { ...document, invalidTail: [buffer] };
+        return { ...document, invalidTail: [line] };
       }
       throw error;
     }
   }
-
   if (!document) {
     throw new SessionCodecError("Session is missing its header", 1);
   }

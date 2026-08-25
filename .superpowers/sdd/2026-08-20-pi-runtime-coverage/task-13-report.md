@@ -273,3 +273,85 @@ release state.
   environment-marker patterns: no output/no matches.
 - `git diff --check`: passed with no whitespace errors.
 - No push was performed.
+
+## Final Review Fix Wave
+
+### Scope and Compatibility
+
+This wave closes the final whole-branch review findings while preserving the
+legacy S01-S10/default application path. `createApp` and the legacy session
+manager remain unchanged by default. `createRuntimeApp`, runtime session
+configuration, S11, and S14 now opt into the Runtime-owned session, tool, usage,
+resource, and transport boundaries.
+
+### Findings Closed
+
+1. Runtime session integration: added a Runtime-backed `SessionHandle` adapter,
+   explicit runtime session factory wiring, runtime SDK resume, and integration
+   coverage proving application runs persist tree entries in the Runtime source
+   rather than the legacy JSONL adapter. Context compaction now emits a Runtime
+   compaction checkpoint through the same handle, and S11 audit recovery now
+   reads the Runtime session as well.
+2. Parallel tools: wired `ToolExecutor` into `TaskLoop` for eligible read-only
+   calls. Read calls run through the read lane, approvals and registry guards
+   remain in each call, writes retain the legacy serial path, and final tool
+   messages/results are persisted in source order.
+3. Usage: provider `usage` stream events now record through the injected
+   `UsageTracker` with unique request ids. RuntimeApp and SDK state expose the
+   current redacted-safe usage summary.
+4. Resource reload: `ResourceLoader` can attach and rebuild the application
+   ExtensionHost before publishing a replacement index. Trust transitions close
+   old commands and prevent stale extension execution.
+5. Deterministic roots: ResourceLoader and ContextFileLoader no longer default
+   to the real home resource tree. Home discovery requires explicit opt-in or
+   an explicit root; S12-S14 defaults remain temporary/offline.
+6. Redaction: telemetry and JSON redaction now track active object cycles,
+   serialize circular references as `[Circular]`, and redact bearer-, token-,
+   and key-shaped secrets embedded in ordinary strings.
+7. Tool cancellation: each parallel call has its own abort controller;
+   deadlines and parent cancellation signal handlers, early async-iterator
+   closure aborts active work, and disposed consumers stop receiving queued
+   events.
+8. Output backpressure: CLI RPC responses use a bounded in-flight set and a
+   drain-aware serialized writer. Abort requests bypass the normal RPC request
+   queue, while JSON CLI events use the same bounded writer.
+9. Extension cleanup: ExtensionHost tracks active controllers, aborts and
+   awaits in-flight operations during close, and custom UI timeout aborts the
+   underlying handler through its optional signal.
+10. Session codec: the project session adapter now parses through the strict
+    JSONL codec, including consistent blank-line and incomplete-tail handling.
+
+### Tests Added or Extended
+
+- Runtime application session source-of-truth, usage propagation, SDK usage
+  state, application-level parallel reads, and atomic extension trust reload.
+- Extension close cancellation, resource reload cleanup, cyclic/free-form
+  redaction, timeout side-effect prevention, and early parallel consumer
+  cancellation.
+- Existing S01-S10 behavioral coverage was rerun; no S01-S10 implementation
+  files were modified.
+
+### Final Verification
+
+- `npm run check`: passed typecheck, ESLint, and Prettier.
+- `npm test`: passed 33 files and 364 tests.
+- `npm run smoke`: passed typecheck plus the same 33-file/364-test suite.
+- `npm run docs:smoke`: passed 14 chapters, 124 npm commands, and 194 tracked
+  files.
+- `npm run s11`: passed Runtime tree/compaction, trust reload, transport,
+  parallel reads, usage, and Runtime audit markers.
+- `npm run s12`: passed temporary context, Skills, and noninteractive Trust
+  walkthrough.
+- `npm run s13`: passed deterministic resources, trust transitions, extension
+  lifecycle, no-UI fallback, and cleanup.
+- `npm run s14`: passed offline provider/auth, usage/cost, redacted telemetry,
+  JSON/RPC/SDK, parallel tools, fake MCP, and container policy walkthrough.
+- `git diff --check`: passed with no whitespace errors.
+
+### Remaining Concerns
+
+- Real provider, interactive TUI, Docker/OpenShell, and external MCP remain
+  manual-only by design and were not run.
+- Verification ran on the available Node 24 host; the repository and CI engine
+  floor remains Node `>=22.19.0`, but a separate Node 22 host was not available.
+- No push was performed.

@@ -774,6 +774,42 @@ describe("Task 6 extension API", () => {
     }
   });
 
+  it("aborts and awaits an in-flight extension operation during close", async () => {
+    let observedAbort = false;
+    let finished = false;
+    const host = new ExtensionHost({
+      extensions: [
+        {
+          name: "long-running",
+          setup(api) {
+            api.registerCommand("long-running", async (_args, context) => {
+              await new Promise<void>((resolve) => {
+                context.signal.addEventListener(
+                  "abort",
+                  () => {
+                    observedAbort = true;
+                    resolve();
+                  },
+                  { once: true },
+                );
+              });
+              finished = true;
+              return "stopped";
+            });
+          },
+        },
+      ],
+    });
+    const command = host.executeCommand("long-running");
+    await vi.waitFor(() => expect(host.commands()).toContain("long-running"));
+
+    await host.close();
+    await command;
+
+    expect(observedAbort).toBe(true);
+    expect(finished).toBe(true);
+  });
+
   it("consumes model hook transforms and blocks before the provider boundary", async () => {
     const workspace = await mkdtemp(join(tmpdir(), "my-pi-extension-model-workspace-"));
     const sessions = await mkdtemp(join(tmpdir(), "my-pi-extension-model-sessions-"));

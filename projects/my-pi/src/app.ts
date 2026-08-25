@@ -65,6 +65,10 @@ import {
   type JsonEventSink,
 } from "../../../src/pi-runtime/transport/json-events.js";
 import { ToolExecutor } from "../../../src/pi-runtime/tools/executor.js";
+import {
+  UsageTracker,
+  type UsageSummary,
+} from "../../../src/pi-runtime/providers/usage.js";
 
 type ExtensionSetup = (api: ExtensionAPI) => void | Promise<void>;
 
@@ -82,6 +86,11 @@ export interface CreateAppOptions {
   snapshotStore?: SnapshotStore;
   extensions?: readonly ExtensionFactory[];
   extensionHostOptions?: Omit<RuntimeExtensionHostOptions, "extensions">;
+  runtimeSessionFactory?: (id?: string) => SessionHandle;
+  toolExecutor?: ToolExecutor;
+  usageTracker?: UsageTracker;
+  providerId?: string;
+  modelId?: string;
 }
 
 export interface ExtensionApplicationBridge {
@@ -106,6 +115,8 @@ export interface MyPiApp {
     task: string,
     options?: Parameters<CodingAgent["run"]>[1],
   ): ReturnType<CodingAgent["run"]>;
+  readonly usageTracker?: UsageTracker;
+  readonly runtimeSessionFactory?: (id?: string) => SessionHandle;
 }
 
 export interface CreateRuntimeAppOptions extends Omit<CreateAppOptions, "provider"> {
@@ -129,6 +140,8 @@ export interface RuntimeApp extends MyPiApp {
   readonly toolExecutor: ToolExecutor;
   readonly runtimeSessionManager: ReturnType<SessionManager["runtime"]>;
   readonly jsonEventWriter: JsonEventWriter;
+  readonly usageTracker: UsageTracker;
+  usageSummary(sessionId?: string): UsageSummary;
   close(): Promise<void>;
 }
 
@@ -147,7 +160,10 @@ export function createApp(options: CreateAppOptions): MyPiApp {
           setup: (api: ExtensionAPI) => {
             api.on("session_start", (payload) => {
               const sessionId = getSessionId(payload);
-              if (sessionId) currentSession = sessionManager.startOrResume(sessionId);
+              if (sessionId)
+                currentSession = options.runtimeSessionFactory
+                  ? Promise.resolve(options.runtimeSessionFactory(sessionId))
+                  : sessionManager.startOrResume(sessionId);
             });
             api.on("session_shutdown", () => {
               currentSession = undefined;
@@ -198,6 +214,11 @@ export function createApp(options: CreateAppOptions): MyPiApp {
     registry,
     planner,
     sessionManager,
+    runtimeSessionFactory: options.runtimeSessionFactory,
+    toolExecutor: options.toolExecutor,
+    usageTracker: options.usageTracker,
+    providerId: options.providerId,
+    modelId: options.modelId,
     approval:
       options.approval ??
       new FinalApprovalPolicy({
@@ -231,6 +252,7 @@ export function createApp(options: CreateAppOptions): MyPiApp {
     extensions: extensionBridge,
     runtimeExtensionHost: runtimeHost,
     run: (task, runOptions) => agent.run(task, runOptions),
+    usageTracker: options.usageTracker,
   };
 
   async function persistExtensionEntry(entry: ExtensionCustomEntry): Promise<void> {
@@ -307,6 +329,7 @@ export async function createRuntimeApp(
     const contextLoader =
       options.contextLoader ?? new ContextFileLoader(options.contextOptions);
     const toolExecutor = options.toolExecutor ?? new ToolExecutor();
+    const usageTracker = options.usageTracker ?? new UsageTracker();
     const registry =
       options.registry ?? createFinalToolRegistry(options.config.workspaceRoot);
     const planner =
@@ -327,10 +350,18 @@ export async function createRuntimeApp(
       sessionManager,
       registry,
       extensions: [...discoveredExtensions, ...(options.extensions ?? [])],
+      runtimeSessionFactory: (id) => sessionManager.runtimeHandle(id ?? "runtime"),
+      toolExecutor,
+      usageTracker,
+      providerId,
+      modelId: options.config.model,
     });
     const extensionHost =
       application.runtimeExtensionHost ??
       new RuntimeExtensionHost({ ...options.extensionHostOptions });
+    resourceLoader.attachExtensionHost(extensionHost, async (descriptors) =>
+      loadResourceExtensions(descriptors),
+    );
     const jsonEventWriter = new JsonEventWriter({ sink: options.jsonSink });
 
     return {
@@ -339,8 +370,10 @@ export async function createRuntimeApp(
       providerRegistry,
       extensionHost,
       toolExecutor,
+      usageTracker,
       runtimeSessionManager: sessionManager.runtime("runtime"),
       jsonEventWriter,
+      usageSummary: (sessionId) => usageTracker.summary(sessionId),
       close: async () => {
         await extensionHost.close("runtime-app-closed");
         await resourceLoader.close();

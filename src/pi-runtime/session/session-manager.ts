@@ -23,13 +23,7 @@ import type {
   Usage,
   UserContent,
 } from "../protocol/messages.js";
-import { isAgentMessage } from "../protocol/messages.js";
-import {
-  SessionCodecError,
-  encodeEntry,
-  type SessionDocument,
-  type SessionDocumentEntry,
-} from "./jsonl-codec.js";
+import { decodeSessionText, encodeEntry, type SessionDocument } from "./jsonl-codec.js";
 import { migrateSession } from "./migrations.js";
 import {
   SessionTree,
@@ -515,68 +509,8 @@ const SESSION_NAME_TYPE = "pi.session.name";
 
 function readSessionFile(path: string): SessionDocument & { recovered: boolean } {
   const contents = readFileSync(path, "utf8");
-  const lines = contents.split("\n");
-  let header: SessionHeader | undefined;
-  const entries: SessionDocumentEntry[] = [];
-  let recovered = false;
-  for (const [index, line] of lines.entries()) {
-    if (line === "") continue;
-    let value: unknown;
-    try {
-      value = JSON.parse(line) as unknown;
-    } catch (error) {
-      if (
-        index === lines.length - 1 &&
-        !contents.endsWith("\n") &&
-        isIncompleteTail(line)
-      ) {
-        if (header === undefined) {
-          throw new SessionCodecError(
-            `Invalid session record at line ${index + 1}`,
-            index + 1,
-            undefined,
-            { cause: error },
-          );
-        }
-        recovered = true;
-        return { header, entries, invalidTail: [line], recovered };
-      }
-      throw new SessionCodecError(
-        `Invalid session record at line ${index + 1}`,
-        index + 1,
-        header === undefined ? undefined : { header, entries: entries.slice() },
-        { cause: error },
-      );
-    }
-    if (header === undefined) {
-      if (!isSessionEntry(value) || value.type !== "session") {
-        throw new SessionCodecError(
-          `Invalid session record at line ${index + 1}: invalid session header`,
-          index + 1,
-        );
-      }
-      header = value;
-    } else if (
-      isSessionRecord(value) ||
-      isLegacySessionMessage(value, header.version)
-    ) {
-      entries.push(value as SessionDocumentEntry);
-    } else {
-      throw new SessionCodecError(
-        `Invalid session record at line ${index + 1}: invalid session entry`,
-        index + 1,
-        { header, entries: entries.slice() },
-      );
-    }
-  }
-  if (header === undefined) {
-    throw new SessionCodecError("Session is missing its header", 1);
-  }
-  return {
-    header,
-    entries,
-    recovered,
-  };
+  const document = decodeSessionText(contents);
+  return { ...document, recovered: document.invalidTail !== undefined };
 }
 
 function sessionInfo(path: string): SessionInfo | undefined {
@@ -636,24 +570,6 @@ function listFiles(dir: string): string[] {
   }
 }
 
-function isIncompleteTail(value: string): boolean {
-  const trimmed = value.trimStart();
-  if (!/^[{"[]/u.test(trimmed)) return false;
-  let depth = 0;
-  let quoted = false;
-  let escaped = false;
-  for (const character of trimmed) {
-    if (quoted) {
-      if (escaped) escaped = false;
-      else if (character === "\\") escaped = true;
-      else if (character === '"') quoted = false;
-    } else if (character === '"') quoted = true;
-    else if (character === "{" || character === "[") depth += 1;
-    else if (character === "}" || character === "]") depth -= 1;
-  }
-  return quoted || depth > 0;
-}
-
 function assertSessionId(id: string): void {
   if (!/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/u.test(id)) {
     throw new Error("Session id must be a safe file name");
@@ -679,26 +595,4 @@ function isNameData(value: JsonValue | undefined): value is { name: string } {
 
 function isSessionRecord(value: unknown): value is SessionRecord {
   return isSessionEntry(value) && value.type !== "session";
-}
-
-function isLegacySessionMessage(
-  value: unknown,
-  version: SessionHeader["version"],
-): boolean {
-  if (
-    version !== 1 ||
-    typeof value !== "object" ||
-    value === null ||
-    Array.isArray(value)
-  ) {
-    return false;
-  }
-  const record = value as Record<string, unknown>;
-  return (
-    record.type === "message" &&
-    typeof record.timestamp === "string" &&
-    !Object.hasOwn(record, "id") &&
-    !Object.hasOwn(record, "parentId") &&
-    isAgentMessage(record.message)
-  );
 }

@@ -132,6 +132,7 @@ export async function* runParallelBatch(
     terminationHint: batchContext.terminationHint,
   };
   let stopped = false;
+  let disposed = false;
   let completed = 0;
   const results: Array<{ call: ToolCall; result: unknown } | null | undefined> = [];
   const updates: string[][] = calls.map(() => []);
@@ -140,6 +141,7 @@ export async function* runParallelBatch(
   let wake: (() => void) | undefined;
 
   const push = (event: ToolLifecycleEvent): void => {
+    if (disposed) return;
     eventQueue.push(event);
     wake?.();
     wake = undefined;
@@ -147,13 +149,19 @@ export async function* runParallelBatch(
 
   const schedule = async (call: ToolCall, index: number): Promise<void> => {
     let executionActive = true;
+    const callController = new AbortController();
+    const abortCall = (): void => {
+      if (!callController.signal.aborted) callController.abort(signal.reason);
+    };
+    if (signal.aborted) abortCall();
+    else signal.addEventListener("abort", abortCall, { once: true });
     try {
       const result = await lane.run(call.kind, async () => {
         try {
           return await runWithDeadline(
-            async () => {
+            async (callSignal) => {
               if (stopped) throw new BatchSkippedError();
-              if (signal.aborted) throw cancellationError(signal.reason);
+              if (callSignal.aborted) throw cancellationError(callSignal.reason);
               push({
                 type: "start",
                 index,
@@ -162,13 +170,16 @@ export async function* runParallelBatch(
                 kind: call.kind,
               });
               if (call.update) {
-                await call.update((message) => {
-                  if (executionActive) updates[index]?.push(message);
-                }, context);
+                await call.update(
+                  (message) => {
+                    if (executionActive) updates[index]?.push(message);
+                  },
+                  { ...context, signal: callSignal },
+                );
               }
-              return call.execute(context);
+              return call.execute({ ...context, signal: callSignal });
             },
-            signal,
+            callController,
             timeoutMs,
           );
         } catch (error) {
@@ -211,6 +222,7 @@ export async function* runParallelBatch(
         error: normalizeToolError(error),
       };
     } finally {
+      signal.removeEventListener("abort", abortCall);
       executionActive = false;
       completed += 1;
       if (completed === calls.length) {
@@ -220,47 +232,55 @@ export async function* runParallelBatch(
     }
   };
 
-  for (const [index, call] of calls.entries()) void schedule(call, index);
+  try {
+    for (const [index, call] of calls.entries()) void schedule(call, index);
 
-  while (completed < calls.length || eventQueue.length > 0) {
-    if (eventQueue.length === 0) {
-      await new Promise<void>((resolve) => {
-        wake = resolve;
-      });
-    }
-    while (eventQueue.length > 0) {
-      const event = eventQueue.shift();
-      if (event) yield event;
-    }
-  }
-
-  for (let index = 0; index < calls.length; index += 1) {
-    const end = endEvents[index];
-    if (!end) continue;
-    for (const message of updates[index] ?? []) {
-      push({ type: "update", index, id: end.id as string, name: end.name, message });
-    }
-    const ready = results[index];
-    if (ready && end.status === "completed" && options.persist) {
-      try {
-        await options.persist(ready.call, ready.result, context);
-      } catch (error) {
-        end.status = "failed";
-        end.error = new ToolBatchError(
-          "handler-failed",
-          `Persistence failed for tool "${end.name}"`,
-          error,
-        );
+    while (completed < calls.length || eventQueue.length > 0) {
+      if (eventQueue.length === 0) {
+        await new Promise<void>((resolve) => {
+          wake = resolve;
+        });
+      }
+      while (eventQueue.length > 0) {
+        const event = eventQueue.shift();
+        if (event) yield event;
       }
     }
-    push(end);
-    while (eventQueue.length > 0) {
-      const event = eventQueue.shift();
-      if (event) yield event;
-    }
-  }
 
-  parentSignal?.removeEventListener("abort", abortParent);
+    for (let index = 0; index < calls.length; index += 1) {
+      const end = endEvents[index];
+      if (!end) continue;
+      for (const message of updates[index] ?? []) {
+        push({ type: "update", index, id: end.id as string, name: end.name, message });
+      }
+      const ready = results[index];
+      if (ready && end.status === "completed" && options.persist) {
+        try {
+          await options.persist(ready.call, ready.result, context);
+        } catch (error) {
+          end.status = "failed";
+          end.error = new ToolBatchError(
+            "handler-failed",
+            `Persistence failed for tool "${end.name}"`,
+            error,
+          );
+        }
+      }
+      push(end);
+      while (eventQueue.length > 0) {
+        const event = eventQueue.shift();
+        if (event) yield event;
+      }
+    }
+  } finally {
+    disposed = true;
+    batchController.abort(
+      new ToolBatchError("cancelled", "Tool batch consumer closed"),
+    );
+    wake?.();
+    wake = undefined;
+    parentSignal?.removeEventListener("abort", abortParent);
+  }
 }
 
 function preflight(
@@ -315,11 +335,12 @@ function createEndEvent(
 }
 
 function runWithDeadline<T>(
-  operation: () => T | Promise<T>,
-  signal: AbortSignal,
+  operation: (signal: AbortSignal) => T | Promise<T>,
+  controller: AbortController,
   timeoutMs: number | undefined,
 ): Promise<T> {
-  const operationPromise = Promise.resolve().then(operation);
+  const signal = controller.signal;
+  const operationPromise = Promise.resolve().then(() => operation(signal));
   void operationPromise.catch(() => undefined);
   if (timeoutMs === undefined) {
     return raceWithSignal(operationPromise, signal);
@@ -328,6 +349,9 @@ function runWithDeadline<T>(
     let settled = false;
     const timer = setTimeout(() => {
       finishReject(
+        new ToolBatchError("timeout", `Tool execution exceeded ${timeoutMs}ms`),
+      );
+      controller.abort(
         new ToolBatchError("timeout", `Tool execution exceeded ${timeoutMs}ms`),
       );
     }, timeoutMs);

@@ -350,18 +350,43 @@ function isUpdateMode(value: unknown): value is UsageUpdateMode {
   return value === "snapshot" || value === "delta";
 }
 
-export function redactTelemetry(value: unknown, key?: string): unknown {
+export function redactTelemetry(
+  value: unknown,
+  key?: string,
+  active = new WeakSet<object>(),
+): unknown {
   if (isSensitiveKey(key)) return "[REDACTED]";
-  if (Array.isArray(value)) return value.map((item) => redactTelemetry(item));
+  if (typeof value === "string") return redactSecretText(value);
+  if (Array.isArray(value)) {
+    if (active.has(value)) return "[Circular]";
+    active.add(value);
+    const result = value.map((item) => redactTelemetry(item, undefined, active));
+    active.delete(value);
+    return result;
+  }
   if (value && typeof value === "object") {
-    return Object.fromEntries(
+    if (active.has(value)) return "[Circular]";
+    active.add(value);
+    const result = Object.fromEntries(
       Object.entries(value).map(([entryKey, entryValue]) => [
         entryKey,
-        redactTelemetry(entryValue, entryKey),
+        redactTelemetry(entryValue, entryKey, active),
       ]),
     );
+    active.delete(value);
+    return result;
   }
   return value;
+}
+
+function redactSecretText(value: string): string {
+  return value
+    .replace(/\bBearer\s+[^\s,;]+/giu, "Bearer [REDACTED]")
+    .replace(/\b(?:sk|pk)-[A-Za-z0-9_-]+\b/gu, "[REDACTED]")
+    .replace(
+      /(api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|auth(?:orization)?|token|secret|credential)\s*[:=]\s*(?!Bearer\s)[^\s,;]+/giu,
+      "$1=[REDACTED]",
+    );
 }
 
 function isSensitiveKey(key: string | undefined): boolean {

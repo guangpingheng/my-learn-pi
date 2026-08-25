@@ -56,30 +56,40 @@ export function parseJsonEvents(contents: string): JsonEvent[] {
   return events;
 }
 
-export function redactJson(value: unknown, key?: string): JsonValue | undefined {
+export function redactJson(
+  value: unknown,
+  key?: string,
+  active = new WeakSet<object>(),
+): JsonValue | undefined {
   if (isSensitiveKey(key)) return "[REDACTED]";
   if (value === null || typeof value === "boolean") return value;
   if (typeof value === "string") return redactText(value);
   if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
   if (Array.isArray(value)) {
-    const result = value.map((item) => redactJson(item));
+    if (active.has(value)) return "[Circular]";
+    active.add(value);
+    const result = value.map((item) => redactJson(item, undefined, active));
+    active.delete(value);
     return result.every((item) => item !== undefined) ? result : undefined;
   }
   if (!isPlainObject(value)) return undefined;
+  if (active.has(value)) return "[Circular]";
+  active.add(value);
   const result: { [key: string]: JsonValue } = {};
   for (const [childKey, childValue] of Object.entries(value)) {
-    const redacted = redactJson(childValue, childKey);
+    const redacted = redactJson(childValue, childKey, active);
     if (redacted !== undefined) result[childKey] = redacted;
   }
+  active.delete(value);
   return result;
 }
 
 export function redactText(value: string): string {
   return value
     .replace(/\bBearer\s+[^\s,;]+/giu, "Bearer [REDACTED]")
-    .replace(/\bsk-[A-Za-z0-9_-]+\b/gu, "[REDACTED]")
+    .replace(/\b(?:sk|pk)-[A-Za-z0-9_-]+\b/gu, "[REDACTED]")
     .replace(
-      /(api[_-]?key|access[_-]?token|refresh[_-]?token|authorization)\s*[:=]\s*[^\s,;]+/giu,
+      /(api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|auth(?:orization)?|token|secret|credential)\s*[:=]\s*(?!Bearer\s)[^\s,;]+/giu,
       "$1=[REDACTED]",
     );
 }
@@ -119,24 +129,33 @@ export function sanitizeJsonEvent(value: unknown): JsonEvent | undefined {
   return isJsonEvent(redacted) ? redacted : undefined;
 }
 
-function redactRequest(value: unknown): JsonValue | undefined {
+function redactRequest(
+  value: unknown,
+  active = new WeakSet<object>(),
+): JsonValue | undefined {
   if (Array.isArray(value)) {
-    const result = value.map((item) => redactRequest(item));
+    if (active.has(value)) return "[Circular]";
+    active.add(value);
+    const result = value.map((item) => redactRequest(item, active));
+    active.delete(value);
     return result.every((item) => item !== undefined) ? result : undefined;
   }
   if (!isPlainObject(value)) return "[REDACTED]";
+  if (active.has(value)) return "[Circular]";
+  active.add(value);
   const result: { [key: string]: JsonValue } = {};
   for (const [key, child] of Object.entries(value)) {
     if (key === "id") {
       const redacted = redactJson(child, key);
       if (redacted !== undefined) result[key] = redacted;
     } else if (isPlainObject(child) || Array.isArray(child)) {
-      const redacted = redactRequest(child);
+      const redacted = redactRequest(child, active);
       if (redacted !== undefined) result[key] = redacted;
     } else {
       result[key] = "[REDACTED]";
     }
   }
+  active.delete(value);
   return result;
 }
 

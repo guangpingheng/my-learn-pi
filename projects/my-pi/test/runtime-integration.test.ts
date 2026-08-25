@@ -16,6 +16,7 @@ import { RpcServer } from "../../../src/pi-runtime/transport/rpc-server.js";
 import { createAgentSession } from "../../../src/pi-runtime/transport/sdk.js";
 import { SessionManager as RuntimeSessionManager } from "../../../src/pi-runtime/session/session-manager.js";
 import { ToolExecutor, type ToolCall } from "../../../src/pi-runtime/tools/executor.js";
+import { UsageTracker } from "../../../src/pi-runtime/providers/usage.js";
 import { createRuntimeApp } from "../src/app.js";
 import { resolveConfig } from "../src/config/config.js";
 import { SessionManager as ProjectSessionManager } from "../src/session/session-manager.js";
@@ -226,6 +227,96 @@ describe("runtime-integrated coding agent", () => {
     );
   });
 
+  it("uses the runtime session tree as the application run source of truth", async () => {
+    const fixture = await createFixture();
+    const app = await createRuntimeApp({
+      config: resolveConfig([
+        "--workspace",
+        fixture.workspaceRoot,
+        "--session-root",
+        fixture.sessionRoot,
+      ]),
+      provider: new DeterministicProvider(),
+      resourceOptions: { trust: "never" },
+    });
+
+    await collect(app.run("runtime-owned", { sessionId: "runtime-owned" }));
+
+    expect(app.sessionManager.runtime("runtime-owned").getEntries()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "message",
+          message: expect.objectContaining({ content: "runtime-owned" }),
+        }),
+      ]),
+    );
+    expect(
+      await app.sessionManager.startOrResume("runtime-owned").then((s) => s.recover()),
+    ).toEqual(expect.objectContaining({ messages: [] }));
+    await app.close();
+  });
+
+  it("records provider usage in the runtime app and SDK state", async () => {
+    const fixture = await createFixture();
+    const usageTracker = new UsageTracker();
+    const app = await createRuntimeApp({
+      config: resolveConfig(["--workspace", fixture.workspaceRoot]),
+      provider: new DeterministicProvider(),
+      usageTracker,
+      resourceOptions: { trust: "never" },
+    });
+
+    await collect(app.run("usage-owned", { sessionId: "usage-owned" }));
+
+    expect(usageTracker.summary("usage-owned")).toMatchObject({
+      inputTokens: 3,
+      outputTokens: 2,
+      totalTokens: 5,
+    });
+    const session = await createAgentSession({
+      app,
+      sessionManager: app.sessionManager,
+      resourceLoader: app.resourceLoader,
+      sessionId: "usage-sdk",
+      workspaceRoot: fixture.workspaceRoot,
+      inMemory: true,
+    });
+    await session.prompt("sdk usage");
+    expect(session.getState().usage).toMatchObject({ totalTokens: 5 });
+    await session.close();
+    await app.close();
+  });
+
+  it("runs eligible application read tools concurrently through ToolExecutor", async () => {
+    const fixture = await createFixture();
+    let active = 0;
+    let peak = 0;
+    const app = await createRuntimeApp({
+      config: resolveConfig(["--workspace", fixture.workspaceRoot]),
+      provider: new TwoReadProvider(),
+      toolExecutor: new ToolExecutor({ readConcurrency: 2 }),
+      registry: {
+        schemas: () => [
+          { name: "read_one", description: "read", parameters: {} },
+          { name: "read_two", description: "read", parameters: {} },
+        ],
+        execute: async (name) => {
+          active += 1;
+          peak = Math.max(peak, active);
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          active -= 1;
+          return { content: name, isError: false };
+        },
+      },
+      resourceOptions: { trust: "never" },
+    });
+
+    await collect(app.run("parallel reads", { sessionId: "parallel-reads" }));
+
+    expect(peak).toBe(2);
+    await app.close();
+  });
+
   it("loads trusted discovered extensions and cleans them up with the runtime host", async () => {
     const fixture = await createFixture();
     const app = await createRuntimeApp({
@@ -244,6 +335,28 @@ describe("runtime-integrated coding agent", () => {
     );
     await app.close();
     expect(app.extensionHost.commands()).not.toContain("ask-question");
+  });
+
+  it("atomically rebuilds the application extension host on trust reload", async () => {
+    const fixture = await createFixture();
+    const app = await createRuntimeApp({
+      config: resolveConfig(["--workspace", fixture.workspaceRoot]),
+      provider: new DeterministicProvider(),
+      resourceOptions: {
+        projectRoot: fixture.workspaceRoot,
+        trust: { cwd: fixture.workspaceRoot, decision: "always" },
+      },
+    });
+
+    expect(app.extensionHost.commands()).toContain("ask-question");
+    await app.resourceLoader.reload({
+      trust: { cwd: fixture.workspaceRoot, decision: "never" },
+    });
+
+    expect(app.resourceLoader.getIndex()?.extensions).toEqual([]);
+    expect(app.extensionHost.commands()).not.toContain("ask-question");
+    await expect(app.extensionHost.executeCommand("ask-question")).rejects.toThrow();
+    await app.close();
   });
 
   it("closes discovered resources when runtime composition fails", async () => {
@@ -512,6 +625,14 @@ class ScriptedToolProvider implements ModelProvider {
       name: "broken-tool",
       arguments: "{}",
     };
+    yield { type: "done", reason: "tool_calls" };
+  }
+}
+
+class TwoReadProvider implements ModelProvider {
+  public async *stream(): AsyncIterable<StreamEvent> {
+    yield { type: "tool-call", id: "read-1", name: "read_one", arguments: "{}" };
+    yield { type: "tool-call", id: "read-2", name: "read_two", arguments: "{}" };
     yield { type: "done", reason: "tool_calls" };
   }
 }

@@ -9,6 +9,10 @@ import {
   SessionManager as RuntimeSessionManager,
   type CompactionAppendInput,
 } from "../../../../src/pi-runtime/session/session-manager.js";
+import type {
+  AgentMessage,
+  Usage,
+} from "../../../../src/pi-runtime/protocol/messages.js";
 import type { CompactionEntry } from "../../../../src/pi-runtime/protocol/entries.js";
 
 export interface PersistedEvent {
@@ -30,6 +34,7 @@ export interface SessionHandle {
   appendAudit(event: ApplicationEvent): Promise<void>;
   events(): Promise<StreamEvent[]>;
   recover(): Promise<SessionState>;
+  appendCompaction?(removedMessageIds: readonly string[]): Promise<void>;
 }
 
 export interface SessionManagerOptions {
@@ -92,6 +97,10 @@ export class SessionManager {
     return this.runtime(id).createBranchedSession(entryId);
   }
 
+  public runtimeHandle(id = "runtime"): SessionHandle {
+    return new RuntimeSessionHandle(this.runtime(id));
+  }
+
   public compactRuntime(id: string, input: CompactionAppendInput): CompactionEntry {
     return this.runtime(id).appendCompaction(input);
   }
@@ -104,6 +113,181 @@ export class SessionManager {
     await mkdir(this.options.root, { recursive: true });
     return new ManagedSession(this.options.root, sessionId, this.now);
   }
+}
+
+class RuntimeSessionHandle implements SessionHandle {
+  public constructor(private readonly runtimeSession: RuntimeSessionManager) {}
+
+  public get id(): string {
+    return this.runtimeSession.getSessionId();
+  }
+
+  public async append(event: StreamEvent): Promise<void> {
+    this.runtimeSession.appendCustomEntry("my-pi.stream-event", event as never);
+  }
+
+  public async appendMessage(message: Message): Promise<void> {
+    this.runtimeSession.appendMessage(toRuntimeMessage(message));
+  }
+
+  public async appendAudit(event: ApplicationEvent): Promise<void> {
+    this.runtimeSession.appendCustomEntry("my-pi.audit", event as never);
+  }
+
+  public async events(): Promise<StreamEvent[]> {
+    return this.runtimeSession.getEntries().flatMap((entry) => {
+      if (entry.type !== "custom" || entry.customType !== "my-pi.stream-event")
+        return [];
+      return isStreamEventValue(entry.data) ? [entry.data] : [];
+    });
+  }
+
+  public async recover(): Promise<SessionState> {
+    const context = this.runtimeSession.buildSessionContext();
+    return {
+      id: this.id,
+      events: await this.events(),
+      messages: context.messages.flatMap(toLegacyMessages),
+      auditEvents: this.runtimeSession.getEntries().flatMap((entry) => {
+        if (entry.type !== "custom" || entry.customType !== "my-pi.audit") return [];
+        return isApplicationEventValue(entry.data) ? [entry.data] : [];
+      }),
+    };
+  }
+
+  public async appendCompaction(removedMessageIds: readonly string[]): Promise<void> {
+    const firstKept = this.runtimeSession
+      .getBranch()
+      .find(
+        (entry) => entry.type === "message" && !removedMessageIds.includes(entry.id),
+      );
+    if (!firstKept) return;
+    this.runtimeSession.appendCompaction({
+      summary: `Runtime context compaction removed ${removedMessageIds.length} messages`,
+      firstKeptEntryId: firstKept.id,
+      tokensBefore: removedMessageIds.length,
+    });
+  }
+}
+
+function toRuntimeMessage(message: Message): AgentMessage {
+  const timestamp = Date.now();
+  if (message.role === "user") {
+    return { role: "user", content: message.content, timestamp };
+  }
+  if (message.role === "assistant") {
+    return {
+      role: "assistant",
+      content: [
+        ...(message.content ? [{ type: "text" as const, text: message.content }] : []),
+        ...(message.toolCalls ?? []).map((toolCall) => ({
+          type: "toolCall" as const,
+          id: toolCall.id,
+          name: toolCall.name,
+          arguments: parseJsonObject(toolCall.arguments),
+        })),
+      ],
+      api: "my-pi",
+      provider: "my-pi",
+      model: "runtime",
+      usage: emptyUsage(),
+      stopReason: "pending",
+      timestamp,
+    };
+  }
+  if (message.role === "tool") {
+    return {
+      role: "toolResult",
+      toolCallId: message.toolCallId,
+      toolName: message.toolCallId,
+      content: [{ type: "text", text: message.content }],
+      isError: false,
+      timestamp,
+    };
+  }
+  return {
+    role: "custom",
+    customType: "my-pi.system",
+    content: message.content,
+    display: false,
+    timestamp,
+  };
+}
+
+function toLegacyMessages(message: AgentMessage): Message[] {
+  if (message.role === "user")
+    return [{ role: "user", content: toText(message.content) }];
+  if (message.role === "assistant") {
+    const text = message.content
+      .filter((block) => block.type === "text")
+      .map((block) => block.text)
+      .join("");
+    const toolCalls = message.content
+      .filter((block) => block.type === "toolCall")
+      .map((block) => ({
+        id: block.id,
+        name: block.name,
+        arguments: JSON.stringify(block.arguments),
+      }));
+    return [
+      { role: "assistant", content: text, ...(toolCalls.length ? { toolCalls } : {}) },
+    ];
+  }
+  if (message.role === "toolResult") {
+    return [
+      {
+        role: "tool",
+        toolCallId: message.toolCallId,
+        content: toText(message.content),
+      },
+    ];
+  }
+  return [];
+}
+
+function toText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value))
+    return value.map((item) => (item.type === "text" ? item.text : "")).join("");
+  return "";
+}
+
+function parseJsonObject(value: string): Record<string, never> {
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, never>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function emptyUsage(): Usage {
+  return {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 0,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
+}
+
+function isStreamEventValue(value: unknown): value is StreamEvent {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { type?: unknown }).type === "string"
+  );
+}
+
+function isApplicationEventValue(value: unknown): value is ApplicationEvent {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { type?: unknown }).type === "string"
+  );
 }
 
 class ManagedSession implements SessionHandle {

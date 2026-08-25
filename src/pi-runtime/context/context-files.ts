@@ -27,6 +27,7 @@ export interface ContextFile {
 
 export interface ContextFileLoaderOptions {
   homeDir?: string;
+  allowHomeContext?: boolean;
   maxDepth?: number;
   trust?: TrustDecision | TrustLevel;
 }
@@ -42,7 +43,12 @@ export class ContextFileLoader {
   private readonly trust?: TrustDecision | TrustLevel;
 
   constructor(options: ContextFileLoaderOptions = {}) {
-    this.homeDir = resolve(options.homeDir ?? homedir());
+    this.homeDir = resolve(
+      options.homeDir ??
+        (options.allowHomeContext
+          ? homedir()
+          : join(process.cwd(), ".pi-global-context")),
+    );
     this.maxDepth = Math.max(1, Math.floor(options.maxDepth ?? 64));
     this.trust = options.trust;
   }

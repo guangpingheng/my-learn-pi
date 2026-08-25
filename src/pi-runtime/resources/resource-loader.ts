@@ -33,6 +33,7 @@ import {
   type TrustDecision,
   type TrustLevel,
 } from "./trust.js";
+import type { ExtensionFactory } from "./extension-host.js";
 
 export type ResourceKind =
   | "skills"
@@ -108,10 +109,18 @@ export interface ResourceLoaderOptions {
   cliRoots?: readonly string[];
   packageRoots?: readonly string[];
   packageSources?: readonly string[];
+  allowHomeResources?: boolean;
   cliSettings?: AppSettings;
   trust?: TrustDecision | TrustLevel;
   disabled?: Partial<Record<ResourceKind, boolean>>;
   runtimeResources?: readonly CloseableResource[];
+  extensionHost?: {
+    close(): Promise<void> | void;
+    reload(extensions: readonly ExtensionFactory[]): Promise<void>;
+  };
+  extensionFactoryLoader?: (
+    extensions: readonly ExtensionDescriptor[],
+  ) => Promise<readonly ExtensionFactory[]>;
   installer?: PackageInstaller;
 }
 
@@ -120,6 +129,7 @@ export class ResourceLoader {
   private activeResources: CloseableResource[] = [];
   private current?: ResourceIndex;
   private currentPromptRegistry?: PromptRegistry;
+  private discovered = false;
 
   constructor(options: ResourceLoaderOptions = {}) {
     this.defaults = { ...options };
@@ -203,8 +213,17 @@ export class ResourceLoader {
         addInvalid(diagnostics, "settings", error);
       }
     }
-    this.activeResources = [...(resolved.runtimeResources ?? [])];
+    if (resolved.extensionHost && this.discovered) {
+      await resolved.extensionHost.reload(
+        (await resolved.extensionFactoryLoader?.(index.extensions)) ?? [],
+      );
+    }
+    this.activeResources = [
+      ...(resolved.runtimeResources ?? []),
+      ...(resolved.extensionHost ? [resolved.extensionHost] : []),
+    ];
     this.current = index;
+    this.discovered = true;
     return index;
   }
 
@@ -227,6 +246,15 @@ export class ResourceLoader {
     if (failures.length > 0) {
       throw new AggregateError(failures, "Resource cleanup failed");
     }
+  }
+
+  attachExtensionHost(
+    host: NonNullable<ResourceLoaderOptions["extensionHost"]>,
+    factoryLoader: ResourceLoaderOptions["extensionFactoryLoader"],
+  ): void {
+    this.defaults.extensionHost = host;
+    this.defaults.extensionFactoryLoader = factoryLoader;
+    if (!this.activeResources.includes(host)) this.activeResources.push(host);
   }
 
   getIndex(): ResourceIndex | undefined {
@@ -258,7 +286,12 @@ interface SearchPaths {
 
 async function createSearchPaths(options: ResourceLoaderOptions): Promise<SearchPaths> {
   const cwd = resolve(options.cwd ?? process.cwd());
-  const globalRoot = resolve(options.globalRoot ?? join(homedir(), ".pi", "agent"));
+  const globalRoot = resolve(
+    options.globalRoot ??
+      (options.allowHomeResources
+        ? join(homedir(), ".pi", "agent")
+        : join(cwd, ".pi-global-resources")),
+  );
   const projectRoot = resolve(options.projectRoot ?? join(cwd, ".pi"));
   const paths: SearchPaths = {
     skills: [],

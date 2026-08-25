@@ -14,6 +14,8 @@ import type { AppConfig } from "../config/config.js";
 import type { ApplicationEvent } from "../tui/events.js";
 import { ContextManager } from "../../../../sessions/zh/s05-context-management/context-manager.js";
 import type { SnapshotStore } from "../workspace/snapshots.js";
+import type { ToolExecutor } from "../../../../src/pi-runtime/tools/executor.js";
+import type { UsageTracker } from "../../../../src/pi-runtime/providers/usage.js";
 
 export interface RunOptions {
   sessionId?: string;
@@ -30,6 +32,11 @@ export interface CodingAgentOptions {
   registry: ToolRegistry;
   planner: Planner;
   sessionManager: SessionManager;
+  runtimeSessionFactory?: (id?: string) => SessionHandle;
+  toolExecutor?: ToolExecutor;
+  usageTracker?: UsageTracker;
+  providerId?: string;
+  modelId?: string;
   policyFactory?: () => ResiliencePolicy;
   approval?: ApprovalPolicy;
   extensionHostFactory?: () => ExtensionHost;
@@ -47,6 +54,7 @@ class NoopExtensionHost implements ExtensionHost {
 export class CodingAgent {
   private readonly loop = new TaskLoop();
   private readonly contextManager = new ContextManager();
+  private requestSequence = 0;
 
   public constructor(private readonly options: CodingAgentOptions) {}
 
@@ -54,7 +62,9 @@ export class CodingAgent {
     task: string,
     options: RunOptions = {},
   ): AsyncIterable<StreamEvent> {
-    const session = await this.options.sessionManager.startOrResume(options.sessionId);
+    const session = this.options.runtimeSessionFactory
+      ? this.options.runtimeSessionFactory(options.sessionId)
+      : await this.options.sessionManager.startOrResume(options.sessionId);
     const extensionHost =
       this.options.extensionHostFactory?.() ?? new NoopExtensionHost();
     const eventSink = this.options.eventSinkFactory?.();
@@ -100,6 +110,7 @@ export class CodingAgent {
         registry: this.options.registry,
         workspaceRoot: this.options.config.workspaceRoot,
         sessionId: session.id,
+        requestId: `${session.id}:${++this.requestSequence}`,
         task,
         runMode: this.options.config.runMode,
         policy,
@@ -110,6 +121,8 @@ export class CodingAgent {
           await eventSink?.(event);
         },
         persistMessage: (message: Message) => session.appendMessage(message),
+        persistCompaction: (removedMessageIds) =>
+          session.appendCompaction?.(removedMessageIds) ?? Promise.resolve(),
         emitUiEvent: async (event) => {
           await session.appendAudit(event);
           await uiEventSink?.(event);
@@ -117,6 +130,10 @@ export class CodingAgent {
         contextManager: this.contextManager,
         contextBudgetTokens: this.options.config.contextBudgetTokens,
         extensionHost,
+        toolExecutor: this.options.toolExecutor,
+        usageTracker: this.options.usageTracker,
+        providerId: this.options.providerId,
+        modelId: this.options.modelId ?? this.options.config.model,
         snapshotStore: this.options.snapshotStore,
         snapshotId,
       })) {

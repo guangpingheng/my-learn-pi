@@ -175,9 +175,7 @@ export async function runProductionExample(
           parallelReads.push(String(event.result));
       }
 
-      const recovered = await (
-        await app.sessionManager.startOrResume("s11-transport")
-      ).recover();
+      const recovered = await app.sessionManager.runtimeHandle("runtime").recover();
       const usageEvents = events.filter((event) => event.type === "usage").length;
       const usage = events.find((event) => event.type === "usage");
       log(

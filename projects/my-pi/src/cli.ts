@@ -279,6 +279,7 @@ export async function runCli(
   }
 
   const controller = new AbortController();
+  const outputWriter = new BoundedOutputWriter(output);
   const signalHandlers = dependencies.signalHandlers ?? (process as SignalHandlers);
   const onAbort = (): void => controller.abort(new Error("User cancelled"));
   let tui: PiTuiHandle | undefined;
@@ -311,16 +312,21 @@ export async function runCli(
                     type: "extension-ui-request",
                     request,
                   });
-                  writeJson(output, {
-                    jsonrpc: "2.0",
-                    method: "extension-ui-request",
-                    params: {
-                      request:
-                        event?.type === "extension-ui-request" ? event.request : {},
-                    },
-                  });
+                  await outputWriter.write(
+                    JSON.stringify({
+                      jsonrpc: "2.0",
+                      method: "extension-ui-request",
+                      params: {
+                        request:
+                          event?.type === "extension-ui-request" ? event.request : {},
+                      },
+                    }),
+                  );
                 } else {
-                  writeJsonEvent(output, { type: "extension-ui-request", request });
+                  await writeJsonEventAwait(outputWriter, {
+                    type: "extension-ui-request",
+                    request,
+                  });
                 }
                 return undefined;
               }
@@ -341,9 +347,14 @@ export async function runCli(
       });
       const rpcServer = new RpcServer({ session });
       try {
-        const pendingResponses: Promise<void>[] = [];
-        for await (const line of strictLfLines(dependencies.input ?? stdin))
-          pendingResponses.push(writeRpcResponses(rpcServer, line, output));
+        const pendingResponses = new Set<Promise<void>>();
+        for await (const line of strictLfLines(dependencies.input ?? stdin)) {
+          const response = writeRpcResponses(rpcServer, line, outputWriter);
+          pendingResponses.add(response);
+          void response.finally(() => pendingResponses.delete(response));
+          if (isAbortRequestLine(line)) await response;
+          else if (pendingResponses.size >= 32) await Promise.race(pendingResponses);
+        }
         await Promise.all(pendingResponses);
       } catch (error) {
         writeJson(output, {
@@ -370,7 +381,7 @@ export async function runCli(
         if (event.type === "done") reason = event.reason;
         if (event.type === "tool-result" && event.isError) toolFailure = true;
         if (tui) tui.consume(event);
-        else if (parsed.json) writeJsonEvent(output, event);
+        else if (parsed.json) await writeJsonEventAwait(outputWriter, event);
         else writeTextEvent(output, event);
       }
       firstRound = false;
@@ -384,7 +395,10 @@ export async function runCli(
   } catch (error) {
     if (controller.signal.aborted) return 130;
     if (parsed.json)
-      writeJsonEvent(output, { type: "error", message: errorMessage(error) });
+      await writeJsonEventAwait(outputWriter, {
+        type: "error",
+        message: errorMessage(error),
+      });
     else writeLine(errors, `Task error: ${errorMessage(error)}`);
     return 1;
   } finally {
@@ -396,9 +410,61 @@ export async function runCli(
 async function writeRpcResponses(
   server: RpcServer,
   line: string,
-  output: NodeJS.WritableStream,
+  output: BoundedOutputWriter,
 ): Promise<void> {
-  for await (const response of server.handleLine(line)) writeJson(output, response);
+  for await (const response of server.handleLine(line))
+    await output.write(JSON.stringify(response));
+}
+
+async function writeJsonEventAwait(
+  output: BoundedOutputWriter,
+  value: unknown,
+): Promise<void> {
+  const event = sanitizeJsonEvent(value);
+  if (event === undefined)
+    throw new TypeError("Event does not match the JSON event schema");
+  await output.write(JSON.stringify(event));
+}
+
+class BoundedOutputWriter {
+  private tail = Promise.resolve();
+
+  public constructor(private readonly stream: NodeJS.WritableStream) {}
+
+  public write(value: string): Promise<void> {
+    const operation = this.tail.then(async () => {
+      if (this.stream.write(`${value}\n`)) return;
+      await new Promise<void>((resolve, reject) => {
+        const writable = this.stream as NodeJS.WritableStream & {
+          once(event: "drain" | "error", listener: (...args: unknown[]) => void): void;
+          removeListener(
+            event: "drain" | "error",
+            listener: (...args: unknown[]) => void,
+          ): void;
+        };
+        const onDrain = (): void => finish(resolve);
+        const onError = (error: unknown): void => finish(() => reject(error));
+        const finish = (callback: () => void): void => {
+          writable.removeListener("drain", onDrain);
+          writable.removeListener("error", onError);
+          callback();
+        };
+        writable.once("drain", onDrain);
+        writable.once("error", onError);
+      });
+    });
+    this.tail = operation.catch(() => undefined);
+    return operation;
+  }
+}
+
+function isAbortRequestLine(line: string): boolean {
+  try {
+    const value = JSON.parse(line) as { method?: unknown };
+    return typeof value.method === "string" && /(?:^|[./])abort$/u.test(value.method);
+  } catch {
+    return false;
+  }
 }
 
 async function* strictLfLines(

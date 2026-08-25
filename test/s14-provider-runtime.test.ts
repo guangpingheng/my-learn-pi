@@ -529,4 +529,20 @@ describe("S14 provider runtime", () => {
       },
     });
   });
+
+  it("redacts cyclic metadata and bearer/token-shaped free-form strings", () => {
+    const cyclic: Record<string, unknown> = {
+      note: "Authorization: Bearer fixture-free-form-token",
+      nested: { note: "ordinary fixture sk-X" },
+    };
+    cyclic.self = cyclic;
+
+    const redacted = redactTelemetry(cyclic) as Record<string, unknown>;
+
+    expect(redacted.note).toBe("Authorization: Bearer [REDACTED]");
+    expect((redacted.nested as Record<string, unknown>).note).toBe(
+      "ordinary fixture [REDACTED]",
+    );
+    expect(redacted.self).toBe("[Circular]");
+  });
 });

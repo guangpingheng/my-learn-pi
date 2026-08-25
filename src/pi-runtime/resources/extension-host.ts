@@ -55,7 +55,7 @@ export interface ExtensionUIHandlers {
     title: string,
     placeholder?: string,
   ): string | undefined | Promise<string | undefined>;
-  custom?(request: CustomUIRequest): unknown | Promise<unknown>;
+  custom?(request: CustomUIRequest, signal?: AbortSignal): unknown | Promise<unknown>;
 }
 
 export interface ExtensionHostOptions {
@@ -122,6 +122,8 @@ export class ExtensionHost {
   private controller = new AbortController();
   private readonly options: ExtensionHostOptions;
   private loading: Promise<void> = Promise.resolve();
+  private readonly activeControllers = new Set<AbortController>();
+  private readonly activeCompletions = new Map<AbortController, Promise<void>>();
   private closed = false;
   private closing = false;
 
@@ -173,6 +175,7 @@ export class ExtensionHost {
     if (signal.aborted)
       return { action: "cancel", reason: errorMessage(signal.reason) };
     const operationController = context.controller ?? new AbortController();
+    const finishOperation = this.trackController(operationController);
     const onAbort = (): void => operationController.abort(signal.reason);
     if (signal !== operationController.signal) {
       signal.addEventListener("abort", onAbort, { once: true });
@@ -212,6 +215,7 @@ export class ExtensionHost {
       if (signal !== operationController.signal) {
         signal.removeEventListener("abort", onAbort);
       }
+      finishOperation();
     }
   }
 
@@ -224,6 +228,7 @@ export class ExtensionHost {
     const tool = this.toolsByName.get(name);
     if (!tool) throw new Error(`Unknown extension tool: ${name}`);
     const operationController = new AbortController();
+    const finishOperation = this.trackController(operationController);
     const callerSignal = context.signal ?? this.controller.signal;
     const onAbort = (): void => operationController.abort(callerSignal.reason);
     if (callerSignal.aborted) operationController.abort(callerSignal.reason);
@@ -298,6 +303,7 @@ export class ExtensionHost {
         }
       }
       callerSignal.removeEventListener("abort", onAbort);
+      finishOperation();
     }
     if (failed) throw failure;
     return result as Result;
@@ -313,6 +319,7 @@ export class ExtensionHost {
     if (!command) throw new Error(`Unknown extension command: ${name}`);
     const callerSignal = context.signal ?? this.controller.signal;
     const invocationController = new AbortController();
+    const finishOperation = this.trackController(invocationController);
     const onAbort = (): void => invocationController.abort(callerSignal.reason);
     if (callerSignal.aborted) invocationController.abort(callerSignal.reason);
     else callerSignal.addEventListener("abort", onAbort, { once: true });
@@ -325,6 +332,7 @@ export class ExtensionHost {
       )) as T;
     } finally {
       callerSignal.removeEventListener("abort", onAbort);
+      finishOperation();
     }
   }
 
@@ -377,7 +385,12 @@ export class ExtensionHost {
   public async close(reason = "closed"): Promise<void> {
     if (this.closed || this.closing) return;
     this.closing = true;
+    const completions = [...this.activeCompletions.values()];
+    for (const controller of this.activeControllers) {
+      if (!controller.signal.aborted) controller.abort(reason);
+    }
     await this.loading.catch(() => undefined);
+    await Promise.allSettled(completions);
     this.loading = Promise.resolve();
     await this.dispatch("session_shutdown", { reason });
     this.controller.abort(reason);
@@ -628,7 +641,7 @@ export class ExtensionHost {
     abort: () => void,
   ): ExtensionToolContext {
     return {
-      ui: this.createUI(),
+      ui: this.createUI(signal),
       signal,
       workspaceRoot: context.workspaceRoot,
       requestId: context.requestId,
@@ -641,7 +654,7 @@ export class ExtensionHost {
     };
   }
 
-  private createUI(): ExtensionUI {
+  private createUI(signal?: AbortSignal): ExtensionUI {
     const ui = this.options.ui;
     return {
       notify: async (message, level = "info") => {
@@ -657,23 +670,31 @@ export class ExtensionHost {
       confirm: async (title, message) => (await ui?.confirm?.(title, message)) ?? false,
       input: async (title, placeholder) => await ui?.input?.(title, placeholder),
       custom: async <TResult>(request: CustomUIRequest) =>
-        (await this.customUI(request)) as TResult | ExtensionUIErrorResult | undefined,
+        (await this.customUI(request, signal)) as
+          TResult | ExtensionUIErrorResult | undefined,
     };
   }
 
-  private async customUI(request: CustomUIRequest): Promise<unknown> {
+  private async customUI(
+    request: CustomUIRequest,
+    parentSignal?: AbortSignal,
+  ): Promise<unknown> {
     const handler = this.options.ui?.custom ?? this.options.uiRequestSink;
     if (!handler) return undefined;
     const timeout = this.options.uiTimeoutMs ?? EXTENSION_UI_TIMEOUT_MS;
+    const controller = new AbortController();
+    const onAbort = (): void => controller.abort(parentSignal?.reason);
+    if (parentSignal?.aborted) onAbort();
+    else parentSignal?.addEventListener("abort", onAbort, { once: true });
     let timer: NodeJS.Timeout | undefined;
     try {
       return await Promise.race([
-        Promise.resolve().then(() => handler(request)),
+        Promise.resolve().then(() => handler(request, controller.signal)),
         new Promise<ExtensionUIErrorResult>((resolve) => {
-          timer = setTimeout(
-            () => resolve({ ok: false, error: "custom-ui-timeout" }),
-            timeout,
-          );
+          timer = setTimeout(() => {
+            controller.abort(new Error("custom-ui-timeout"));
+            resolve({ ok: false, error: "custom-ui-timeout" });
+          }, timeout);
         }),
       ]).catch(
         () =>
@@ -681,11 +702,29 @@ export class ExtensionHost {
       );
     } finally {
       if (timer) clearTimeout(timer);
+      parentSignal?.removeEventListener("abort", onAbort);
     }
   }
 
   private assertOpen(): void {
     if (this.closed || this.closing) throw new Error("ExtensionHost is closed");
+  }
+
+  private trackController(controller: AbortController): () => void {
+    if (this.activeCompletions.has(controller)) return () => undefined;
+    let resolveCompletion!: () => void;
+    const completion = new Promise<void>((resolve) => {
+      resolveCompletion = resolve;
+    });
+    this.activeControllers.add(controller);
+    this.activeCompletions.set(controller, completion);
+    const finish = (): void => {
+      if (!this.activeCompletions.has(controller)) return;
+      this.activeCompletions.delete(controller);
+      this.activeControllers.delete(controller);
+      resolveCompletion();
+    };
+    return finish;
   }
 
   private assertName<T>(name: string, kind: string, values: Map<string, T>): void {

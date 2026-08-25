@@ -9,6 +9,7 @@ import {
   ResourceLoader,
   type ResourceLoaderOptions,
 } from "../src/pi-runtime/resources/resource-loader.js";
+import { ExtensionHost } from "../src/pi-runtime/resources/extension-host.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -216,6 +217,42 @@ describe("S13 ResourceLoader", () => {
     await loader.close();
     await loader.close();
     expect(events).toEqual(["first", "second"]);
+  });
+
+  it("does not leave a trusted extension executable after a trusted-to-never reload", async () => {
+    const cwd = await temporaryDirectory();
+    const globalRoot = await temporaryDirectory();
+    const projectRoot = join(cwd, ".pi");
+    await writeResource(
+      projectRoot,
+      "extensions/trusted.ts",
+      "export default { name: 'trusted', setup(api) { api.registerCommand('trusted-command', () => 'still-live'); } };",
+    );
+    const host = new ExtensionHost({
+      extensions: [
+        {
+          name: "trusted",
+          setup(api) {
+            api.registerCommand("trusted-command", () => "still-live");
+          },
+        },
+      ],
+    });
+    const loader = new ResourceLoader({
+      cwd,
+      globalRoot,
+      projectRoot,
+      trust: { cwd, decision: "always" },
+      extensionHost: host,
+    });
+
+    await loader.discover();
+    expect(host.commands()).toContain("trusted-command");
+    await loader.reload({ trust: { cwd, decision: "never" } });
+
+    expect(host.commands()).not.toContain("trusted-command");
+    await expect(host.executeCommand("trusted-command")).rejects.toThrow();
+    await host.close();
   });
 
   it("attempts every closeable and reports synchronous and async failures", async () => {

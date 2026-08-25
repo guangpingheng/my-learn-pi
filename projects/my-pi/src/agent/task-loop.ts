@@ -11,6 +11,11 @@ import type { ResiliencePolicy } from "../resilience/policy.js";
 import type { ApplicationEvent } from "../tui/events.js";
 import type { ContextManager } from "../../../../sessions/zh/s05-context-management/context-manager.js";
 import type { SnapshotStore } from "../workspace/snapshots.js";
+import type {
+  ToolExecutor,
+  ToolCall as RuntimeToolCall,
+} from "../../../../src/pi-runtime/tools/executor.js";
+import type { UsageTracker } from "../../../../src/pi-runtime/providers/usage.js";
 import {
   createResultSummary,
   formatResultSummary,
@@ -81,6 +86,7 @@ export interface TaskLoopContext {
   registry: ToolRegistry;
   workspaceRoot: string;
   sessionId: string;
+  requestId?: string;
   task: string;
   runMode: "explain" | "edit" | "implement";
   policy: ResiliencePolicy;
@@ -88,12 +94,17 @@ export interface TaskLoopContext {
   approval?: ApprovalPolicy;
   persistEvent?: (event: StreamEvent) => Promise<void>;
   persistMessage?: (message: Message) => Promise<void>;
+  persistCompaction?: (removedMessageIds: readonly string[]) => Promise<void>;
   emitUiEvent?: (event: ApplicationEvent) => Promise<void>;
   contextManager?: ContextManager;
   contextBudgetTokens?: number;
   extensionHost?: ExtensionHost;
   snapshotStore?: SnapshotStore;
   snapshotId?: string;
+  toolExecutor?: ToolExecutor;
+  usageTracker?: UsageTracker;
+  providerId?: string;
+  modelId?: string;
 }
 
 interface LoopState {
@@ -230,6 +241,7 @@ export class TaskLoop {
           );
           requestMessages = prepared.messages;
           if (prepared.compacted) {
+            await context.persistCompaction?.(prepared.removedMessageIds);
             const compactedEvent: StreamEvent = {
               type: "status",
               status: `context-compacted:${prepared.removedMessageIds.length}`,
@@ -289,6 +301,15 @@ export class TaskLoop {
               arguments: event.arguments,
             });
           } else if (event.type === "usage") {
+            context.usageTracker?.record({
+              provider: context.providerId ?? "runtime",
+              model: context.modelId ?? "unknown",
+              sessionId: context.sessionId,
+              requestId: context.requestId ?? `${context.sessionId}:${state.turns}`,
+              updateMode: "snapshot",
+              inputTokens: event.inputTokens,
+              outputTokens: event.outputTokens,
+            });
             try {
               context.policy.consume("output", event.outputTokens);
             } catch {
@@ -350,6 +371,14 @@ export class TaskLoop {
         break;
       }
 
+      const parallelResults =
+        context.toolExecutor &&
+        toolCalls.length > 1 &&
+        toolCalls.every(isParallelReadCall)
+          ? await runParallelReadCalls(toolCalls, context)
+          : undefined;
+      if (parallelResults) state.toolCalls += toolCalls.length;
+
       for (const toolCall of toolCalls) {
         if (context.signal.aborted) {
           status = "failed";
@@ -365,40 +394,69 @@ export class TaskLoop {
           terminalReason = "repair-budget-exhausted";
           break;
         }
-        try {
-          context.policy.consume("tool");
-        } catch {
-          status = "budget-exhausted";
-          terminalReason = "tool-budget-exhausted";
-          break;
-        }
-        state.toolCalls += 1;
-        await context.extensionHost?.emit({
-          type: "before-tool",
-          sessionId: context.sessionId,
-          toolCallId: toolCall.id,
-          name: toolCall.name,
-        });
         let toolOutcome: "success" | "error" | "cancelled" = "success";
-        await context.emitUiEvent?.({
-          type: "tool-progress",
-          message: `starting ${toolCall.name}`,
-        });
         let result: ToolExecutionResult;
-        try {
-          result = await context.policy.run(
-            (signal) =>
-              context.registry.execute(toolCall.name, toolCall.arguments, {
-                workspaceRoot: context.workspaceRoot,
-                signal,
-                requestId: toolCall.id,
+        if (parallelResults) {
+          const parallel = parallelResults.get(toolCall.id);
+          result = parallel?.result ?? {
+            content: parallel?.error ?? "Parallel tool execution failed",
+            isError: true,
+            metadata: { kind: "tool-error" },
+          };
+          toolOutcome = parallel?.outcome ?? "error";
+        } else {
+          try {
+            context.policy.consume("tool");
+          } catch {
+            status = "budget-exhausted";
+            terminalReason = "tool-budget-exhausted";
+            break;
+          }
+          state.toolCalls += 1;
+          await context.extensionHost?.emit({
+            type: "before-tool",
+            sessionId: context.sessionId,
+            toolCallId: toolCall.id,
+            name: toolCall.name,
+          });
+          await context.emitUiEvent?.({
+            type: "tool-progress",
+            message: `starting ${toolCall.name}`,
+          });
+          try {
+            result = await context.policy.run(
+              (signal) =>
+                context.registry.execute(toolCall.name, toolCall.arguments, {
+                  workspaceRoot: context.workspaceRoot,
+                  signal,
+                  requestId: toolCall.id,
+                  sessionId: context.sessionId,
+                  approval: context.approval,
+                  emitUiEvent: context.emitUiEvent,
+                }),
+              context.signal,
+            );
+          } catch (error) {
+            if (context.signal.aborted) {
+              toolOutcome = "cancelled";
+              await context.extensionHost?.emit({
+                type: "after-tool",
                 sessionId: context.sessionId,
-                approval: context.approval,
-                emitUiEvent: context.emitUiEvent,
-              }),
-            context.signal,
-          );
-        } catch (error) {
+                toolCallId: toolCall.id,
+                name: toolCall.name,
+                outcome: toolOutcome,
+              });
+              status = "failed";
+              terminalReason = "aborted";
+              break;
+            }
+            result = {
+              content: error instanceof Error ? error.message : String(error),
+              isError: true,
+              metadata: { kind: "tool-error" },
+            };
+            toolOutcome = "error";
+          }
           if (context.signal.aborted) {
             toolOutcome = "cancelled";
             await context.extensionHost?.emit({
@@ -412,25 +470,6 @@ export class TaskLoop {
             terminalReason = "aborted";
             break;
           }
-          result = {
-            content: error instanceof Error ? error.message : String(error),
-            isError: true,
-            metadata: { kind: "tool-error" },
-          };
-          toolOutcome = "error";
-        }
-        if (context.signal.aborted) {
-          toolOutcome = "cancelled";
-          await context.extensionHost?.emit({
-            type: "after-tool",
-            sessionId: context.sessionId,
-            toolCallId: toolCall.id,
-            name: toolCall.name,
-            outcome: toolOutcome,
-          });
-          status = "failed";
-          terminalReason = "aborted";
-          break;
         }
         const metadata = stableMetadata(result.metadata);
         const resultEvent: StreamEvent = {
@@ -531,4 +570,77 @@ export class TaskLoop {
     await context.persistEvent?.(doneEvent);
     yield doneEvent;
   }
+}
+
+interface ParallelToolResult {
+  result?: ToolExecutionResult;
+  outcome: "success" | "error" | "cancelled";
+  error?: string;
+}
+
+function isParallelReadCall(call: ToolCall): boolean {
+  return /^(?:read|list|search|find|glob|grep|inspect|stat|git_status|workspace)/iu.test(
+    call.name,
+  );
+}
+
+async function runParallelReadCalls(
+  calls: readonly ToolCall[],
+  context: TaskLoopContext,
+): Promise<Map<string, ParallelToolResult>> {
+  const results = new Map<string, ParallelToolResult>();
+  const runtimeCalls: RuntimeToolCall[] = calls.map((toolCall) => ({
+    id: toolCall.id,
+    name: toolCall.name,
+    kind: "read",
+    execute: async ({ signal }) => {
+      context.policy.consume("tool");
+      await context.extensionHost?.emit({
+        type: "before-tool",
+        sessionId: context.sessionId,
+        toolCallId: toolCall.id,
+        name: toolCall.name,
+      });
+      await context.emitUiEvent?.({
+        type: "tool-progress",
+        message: `starting ${toolCall.name}`,
+      });
+      return context.policy.run(
+        (executionSignal) =>
+          context.registry.execute(toolCall.name, toolCall.arguments, {
+            workspaceRoot: context.workspaceRoot,
+            signal: executionSignal,
+            requestId: toolCall.id,
+            sessionId: context.sessionId,
+            approval: context.approval,
+            emitUiEvent: context.emitUiEvent,
+          }),
+        signal,
+      );
+    },
+  }));
+
+  for await (const event of context.toolExecutor!.executeBatch(runtimeCalls, {
+    signal: context.signal,
+  })) {
+    if (event.type !== "end" || event.id === null) continue;
+    if (event.status === "completed" && isToolExecutionResult(event.result)) {
+      results.set(event.id, { result: event.result, outcome: "success" });
+    } else {
+      results.set(event.id, {
+        outcome: event.status === "cancelled" ? "cancelled" : "error",
+        error: event.error instanceof Error ? event.error.message : String(event.error),
+      });
+    }
+  }
+  return results;
+}
+
+function isToolExecutionResult(value: unknown): value is ToolExecutionResult {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { content?: unknown }).content === "string" &&
+    typeof (value as { isError?: unknown }).isError === "boolean"
+  );
 }

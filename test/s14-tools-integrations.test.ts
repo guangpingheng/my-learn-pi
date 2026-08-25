@@ -304,6 +304,59 @@ describe("S14 parallel tool execution", () => {
     );
   });
 
+  it("aborts a timed-out handler before it can perform its side effect", async () => {
+    let sideEffect = false;
+    const events = await collect(
+      new ToolExecutor({ timeoutMs: 5 }).executeBatch([
+        {
+          id: "abortable",
+          name: "abortable",
+          kind: "read",
+          execute: async ({ signal }) => {
+            await new Promise<void>((resolve) => {
+              signal.addEventListener("abort", () => resolve(), { once: true });
+            });
+            if (!signal.aborted) sideEffect = true;
+            return "cancelled";
+          },
+        },
+      ]),
+    );
+
+    expect(sideEffect).toBe(false);
+    expect(events).toContainEqual(expect.objectContaining({ status: "failed" }));
+  });
+
+  it("aborts active handlers when an event consumer stops early", async () => {
+    let aborted = false;
+    const batch = new ToolExecutor().executeBatch([
+      {
+        id: "consumer-stop",
+        name: "consumer-stop",
+        kind: "read",
+        execute: async ({ signal }) => {
+          await new Promise<void>((resolve) => {
+            signal.addEventListener(
+              "abort",
+              () => {
+                aborted = true;
+                resolve();
+              },
+              { once: true },
+            );
+          });
+          return "stopped";
+        },
+      },
+    ]);
+    const iterator = batch[Symbol.asyncIterator]();
+
+    await expect(iterator.next()).resolves.toMatchObject({ value: { type: "start" } });
+    await iterator.return?.();
+
+    expect(aborted).toBe(true);
+  });
+
   it("honors a termination hint and reports updates", async () => {
     const updates: string[] = [];
     const calls: ToolCall[] = [
