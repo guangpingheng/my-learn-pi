@@ -251,15 +251,25 @@ release state.
   exact post-fix results recorded above.
 - The Fix Round 2 report correction is committed locally; no push was performed.
 
-## Fix Round 3
+## Fix Round 4 Repository State
 
-- The self-contained final local state immediately before this report update is
-  HEAD `c086e8a7b3be333b07836fa320ff6a379487c95b`, `42` commits ahead of
-  `origin/main`, with `193` tracked files. Earlier `4da3e65`/41 values above
-  are historical Fix Round 2 baseline evidence, not the final state.
-- Quick report consistency scan confirmed the current HEAD, distance, and
-  tracked-file count markers are present in this report.
-- Quick no-fake-credential scan using the tracked provider-token, private-key,
-  and environment-marker patterns produced no output/no matches.
+- Audit snapshot: parent commit `1ee49a365076272b897fac7d73c38739e4467055`,
+  with `43` commits ahead of `origin/main` and `193` tracked files. This is the
+  exact tree audited by this report-only correction.
+- No runtime, lesson, test, dependency, or other source changes occurred after
+  that audit snapshot; Fix Round 4 changes this report only.
+- The report-only commit is created directly on that snapshot, so it advances
+  `HEAD` by exactly one commit. Its post-commit state is therefore `44` commits
+  ahead of `origin/main` with `193` tracked files. This report-only commit is
+  the final local release commit before the controller performs the push.
+- The report commit's hash is returned with the task result rather than embedded
+  here: embedding it would require another report commit and would make the
+  recorded `HEAD` self-referential again. The stable identity is “the single
+  report-only commit immediately after audit snapshot
+  `1ee49a365076272b897fac7d73c38739e4467055`.”
+- Quick report consistency scan: audit snapshot hash, `43` pre-commit ahead,
+  `44` post-commit ahead, and `193` tracked-file markers are present.
+- Quick no-fake-credential scan using tracked provider-token, private-key, and
+  environment-marker patterns: no output/no matches.
 - `git diff --check`: passed with no whitespace errors.
-- No push was performed; the report-only Fix Round 3 commit follows locally.
+- No push was performed.
