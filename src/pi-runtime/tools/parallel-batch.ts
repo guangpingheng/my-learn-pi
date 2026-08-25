@@ -119,8 +119,16 @@ export async function* runParallelBatch(
   const lane =
     options.lane ?? new ExecutionLane({ readConcurrency: options.readConcurrency });
   const batchController = new AbortController();
+  const callControllers = new Set<AbortController>();
+  const scheduledTasks: Promise<void>[] = [];
   const parentSignal = batchContext.signal;
-  const abortParent = (): void => batchController.abort(parentSignal?.reason);
+  const abortBatch = (reason: unknown): void => {
+    if (!batchController.signal.aborted) batchController.abort(reason);
+    for (const controller of callControllers) {
+      if (!controller.signal.aborted) controller.abort(reason);
+    }
+  };
+  const abortParent = (): void => abortBatch(parentSignal?.reason);
   if (parentSignal?.aborted) abortParent();
   else parentSignal?.addEventListener("abort", abortParent, { once: true });
 
@@ -150,6 +158,7 @@ export async function* runParallelBatch(
   const schedule = async (call: ToolCall, index: number): Promise<void> => {
     let executionActive = true;
     const callController = new AbortController();
+    callControllers.add(callController);
     const abortCall = (): void => {
       if (!callController.signal.aborted) callController.abort(signal.reason);
     };
@@ -161,7 +170,9 @@ export async function* runParallelBatch(
           return await runWithDeadline(
             async (callSignal) => {
               if (stopped) throw new BatchSkippedError();
-              if (callSignal.aborted) throw cancellationError(callSignal.reason);
+              if (callSignal.aborted || disposed) {
+                throw cancellationError(callSignal.reason);
+              }
               push({
                 type: "start",
                 index,
@@ -184,7 +195,7 @@ export async function* runParallelBatch(
           );
         } catch (error) {
           if (failurePolicy === "fail-fast" && !(error instanceof BatchSkippedError)) {
-            batchController.abort(error);
+            abortBatch(error);
           }
           throw error;
         }
@@ -222,6 +233,7 @@ export async function* runParallelBatch(
         error: normalizeToolError(error),
       };
     } finally {
+      callControllers.delete(callController);
       signal.removeEventListener("abort", abortCall);
       executionActive = false;
       completed += 1;
@@ -233,7 +245,9 @@ export async function* runParallelBatch(
   };
 
   try {
-    for (const [index, call] of calls.entries()) void schedule(call, index);
+    for (const [index, call] of calls.entries()) {
+      scheduledTasks.push(schedule(call, index));
+    }
 
     while (completed < calls.length || eventQueue.length > 0) {
       if (eventQueue.length === 0) {
@@ -254,7 +268,7 @@ export async function* runParallelBatch(
         push({ type: "update", index, id: end.id as string, name: end.name, message });
       }
       const ready = results[index];
-      if (ready && end.status === "completed" && options.persist) {
+      if (ready && end.status === "completed" && options.persist && !signal.aborted) {
         try {
           await options.persist(ready.call, ready.result, context);
         } catch (error) {
@@ -274,12 +288,15 @@ export async function* runParallelBatch(
     }
   } finally {
     disposed = true;
-    batchController.abort(
-      new ToolBatchError("cancelled", "Tool batch consumer closed"),
-    );
+    const cleanupReason = new ToolBatchError("cancelled", "Tool batch consumer closed");
+    abortBatch(cleanupReason);
+    parentSignal?.removeEventListener("abort", abortParent);
     wake?.();
     wake = undefined;
-    parentSignal?.removeEventListener("abort", abortParent);
+    // Signal-ignorant handlers cannot be forcibly terminated; their lifecycle
+    // race settles here, while the handler itself may finish later.
+    await Promise.allSettled(scheduledTasks);
+    callControllers.clear();
   }
 }
 

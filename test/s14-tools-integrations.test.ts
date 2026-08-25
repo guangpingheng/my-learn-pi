@@ -30,6 +30,56 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+function createDelayedSerialLane(onSettled: () => void): ExecutionLane {
+  type Item = {
+    task: () => unknown | Promise<unknown>;
+    resolve: (value: unknown) => void;
+    reject: (reason?: unknown) => void;
+  };
+  const queue: Item[] = [];
+  let active = false;
+
+  const drain = (): void => {
+    if (active) return;
+    const item = queue.shift();
+    if (!item) return;
+    active = true;
+    setTimeout(() => {
+      void Promise.resolve()
+        .then(item.task)
+        .then(
+          (value) => item.resolve(value),
+          (error: unknown) => item.reject(error),
+        )
+        .then(
+          () => {
+            active = false;
+            onSettled();
+            drain();
+          },
+          () => {
+            active = false;
+            onSettled();
+            drain();
+          },
+        );
+    }, 5);
+  };
+
+  return {
+    run<T>(_kind: "read" | "write", task: () => T | Promise<T>): Promise<T> {
+      return new Promise<T>((resolve, reject) => {
+        queue.push({
+          task,
+          resolve: resolve as (value: unknown) => void,
+          reject,
+        });
+        drain();
+      });
+    },
+  } as unknown as ExecutionLane;
+}
+
 describe("S14 parallel tool execution", () => {
   it("limits concurrent reads to the configured lane capacity", async () => {
     let active = 0;
@@ -355,6 +405,121 @@ describe("S14 parallel tool execution", () => {
     await iterator.return?.();
 
     expect(aborted).toBe(true);
+  });
+
+  it("awaits every scheduled lane task before early iterator cleanup completes", async () => {
+    const started: string[] = [];
+    const persisted: string[] = [];
+    let laneTasksSettled = 0;
+    const gate = deferred<string>();
+    const lane = createDelayedSerialLane(() => {
+      laneTasksSettled += 1;
+    });
+    const batch = new ToolExecutor({
+      lane,
+      persist: async (call) => {
+        persisted.push(call.id);
+      },
+    }).executeBatch([
+      {
+        id: "active",
+        name: "active",
+        kind: "read",
+        execute: async ({ signal }) => {
+          started.push("active");
+          signal.addEventListener("abort", () => gate.resolve("stopped"), {
+            once: true,
+          });
+          return gate.promise;
+        },
+      },
+      {
+        id: "queued",
+        name: "queued",
+        kind: "read",
+        execute: async () => {
+          started.push("queued");
+          return "must not dispatch";
+        },
+      },
+    ]);
+    const iterator = batch[Symbol.asyncIterator]();
+
+    await expect(iterator.next()).resolves.toMatchObject({
+      value: { type: "start", id: "active" },
+    });
+    await iterator.return?.();
+
+    expect(laneTasksSettled).toBe(2);
+    expect(started).toEqual(["active"]);
+    expect(persisted).toEqual([]);
+  });
+
+  it("does not persist a non-cooperative handler after consumer cancellation", async () => {
+    const gate = deferred<string>();
+    let aborted = false;
+    let finished = false;
+    const persisted: string[] = [];
+    const batch = new ToolExecutor({
+      persist: async (call) => {
+        persisted.push(call.id);
+      },
+    }).executeBatch([
+      {
+        id: "non-cooperative",
+        name: "non-cooperative",
+        kind: "read",
+        execute: async ({ signal }) => {
+          signal.addEventListener("abort", () => {
+            aborted = true;
+          });
+          try {
+            return await gate.promise;
+          } finally {
+            finished = true;
+          }
+        },
+      },
+    ]);
+    const iterator = batch[Symbol.asyncIterator]();
+
+    await expect(iterator.next()).resolves.toMatchObject({
+      value: { type: "start", id: "non-cooperative" },
+    });
+    await iterator.return?.();
+
+    expect(aborted).toBe(true);
+    expect(finished).toBe(false);
+    expect(persisted).toEqual([]);
+
+    gate.resolve("late result");
+    await vi.waitFor(() => expect(finished).toBe(true));
+    expect(persisted).toEqual([]);
+  });
+
+  it("skips persistence after parent cancellation while retaining completed results", async () => {
+    const controller = new AbortController();
+    const persisted: string[] = [];
+    const events = await collect(
+      new ToolExecutor({
+        persist: async (call) => {
+          persisted.push(call.id);
+          if (call.id === "first") controller.abort("stop persistence");
+        },
+      }).executeBatch(
+        [
+          { id: "first", name: "first", kind: "read", execute: async () => "one" },
+          { id: "second", name: "second", kind: "read", execute: async () => "two" },
+        ],
+        { signal: controller.signal },
+      ),
+    );
+
+    expect(persisted).toEqual(["first"]);
+    expect(events.filter((event) => event.type === "end")).toEqual([
+      expect.objectContaining({ id: "first", status: "completed" }),
+      expect.objectContaining({ id: "second", status: "completed" }),
+    ]);
   });
 
   it("honors a termination hint and reports updates", async () => {

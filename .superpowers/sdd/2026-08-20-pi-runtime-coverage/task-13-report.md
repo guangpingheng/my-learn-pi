@@ -355,3 +355,49 @@ resource, and transport boundaries.
 - Verification ran on the available Node 24 host; the repository and CI engine
   floor remains Node `>=22.19.0`, but a separate Node 22 host was not available.
 - No push was performed.
+
+## Final Whole-Branch Review Fix: Parallel Batch Cleanup
+
+### Finding
+
+`runParallelBatch` started schedule promises without retaining them. Generator
+cleanup aborted the batch at the consumer boundary, but did not wait for queued
+lane tasks or their per-call abort-listener cleanup. A signal-ignorant handler
+could therefore continue after cancellation or timeout while the executor had
+already returned, and late work could outlive the batch lifecycle.
+
+### Fix
+
+- Retained every scheduled task promise and every per-call
+  `AbortController`.
+- Fan-out cancellation to all registered calls on parent cancellation,
+  fail-fast cancellation, and iterator cleanup; queued calls check disposal and
+  abort state before dispatching handlers.
+- Removed the parent listener before cleanup waits, and awaited
+  `Promise.allSettled` for every scheduled task before generator cleanup
+  completes.
+- Kept source-order persistence and skipped any persistence that begins after
+  the batch signal is aborted.
+- Added regression coverage for delayed queued-task cleanup, early consumer
+  cancellation with a non-cooperative handler, late completion without
+  persistence, and parent cancellation during ordered persistence.
+
+### Verification
+
+- Focused tool integration tests: `npm test -- test/s14-tools-integrations.test.ts`;
+  23 tests passed.
+- Full suite: `npm test`; 33 files and 367 tests passed.
+- Typecheck: `npm run typecheck`; passed.
+- Lint: `npm run lint`; passed.
+- Format: `npm run format:check`; passed.
+- Smoke: `npm run smoke`; typecheck plus 33 files and 367 tests passed.
+- Documentation smoke: `npm run docs:smoke`; 14 chapters, 124 npm commands,
+  and 194 tracked files passed.
+- Diff check: `git diff --check`; passed.
+
+### Residual Limitation
+
+JavaScript cannot forcibly terminate a handler that ignores its `AbortSignal`.
+The executor waits for all tracked schedule/lifecycle promises and prevents
+late results from persistence, but the handler's own signal-ignorant work may
+finish later. No push was performed.
