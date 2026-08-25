@@ -200,10 +200,10 @@ release state.
 
 ### Final Credential-Shape Cleanup
 
-- A final tracked-fixture scan found S06 security-path test contents named
-  `TOKEN=secret` and two literal `"secret"` contents. The sensitive path names
-  remain intentional assertions; the contents are now `fixture-value` or
-  `fixture-content`.
+- A final tracked-fixture scan found an environment-marker fixture and two
+  literal fixture contents in the S06 security-path test. The sensitive path
+  names remain intentional assertions; the contents are now non-credential
+  fixture labels.
 - Commit: `35887f5` (`fix: remove credential-shaped audit fixture`).
 - `npm test -- test/s06-coding-tools.test.ts`: 13 tests passed.
 
@@ -222,3 +222,31 @@ release state.
 - Final pre-report state: `git rev-parse HEAD` was
   `35887f5` and `git rev-list --count origin/main..HEAD` was `40`; tracked-file
   count was `193`. The report append is a separate local report commit.
+
+## Fix Round 2
+
+- Removed the credential-shaped environment-marker literal from this report;
+  the report now describes the fixture without embedding a fake credential.
+- The current final local code/report baseline before this fix is
+  `4da3e65d069b9bdd15e32be6f62f93f4d82a6bb8`, with branch distance `41` from
+  `origin/main` and `193` tracked files. The Fix Round 2 commit that appends
+  this section is the next local commit; no push is claimed.
+- Tracked credential-pattern scan for provider tokens, private keys, and
+  environment-marker values: no matches.
+- `git status --short --branch`, `git diff --check`, `git rev-parse HEAD`,
+  `git rev-list --count origin/main..HEAD`, and `git ls-files | wc -l`: clean
+  baseline; `4da3e65d069b9bdd15e32be6f62f93f4d82a6bb8`; `41`; `193`.
+
+### Fix Round 2 Verification
+
+- `git grep -n -I -E` for the tracked environment-marker, provider-token, and
+  private-key patterns: no output/no matches.
+- `git diff --check`: passed.
+- `npm run check`: passed typecheck, ESLint, and Prettier.
+- `npm test`: 33 files and 355 tests passed.
+- `npm run smoke`: typecheck plus 33 files and 355 tests passed.
+- `npm run docs:smoke`: passed, 14 chapters, 124 npm commands, 193 tracked files.
+- No runtime or lesson behavior changed in Fix Round 2; the S11-S14 defaults,
+  expected fixture failure, and S01-S11 behavioral audit remain covered by the
+  exact post-fix results recorded above.
+- The Fix Round 2 report correction is committed locally; no push was performed.
