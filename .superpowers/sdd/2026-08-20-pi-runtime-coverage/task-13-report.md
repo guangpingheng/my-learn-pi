@@ -401,3 +401,51 @@ JavaScript cannot forcibly terminate a handler that ignores its `AbortSignal`.
 The executor waits for all tracked schedule/lifecycle promises and prevents
 late results from persistence, but the handler's own signal-ignorant work may
 finish later. No push was performed.
+
+## Final Release Snapshot
+
+This section supersedes earlier historical audit-round counts and local commit
+descriptions. No earlier section claims a published commit; the controller must
+perform the push after review approval.
+
+### Audit Snapshot
+
+- Exact code snapshot before this report-only update:
+  `d28f0ed11d9b4167f172cbeaf8fa37b6ef3535cf`.
+- Snapshot branch distance: `46` commits ahead of `origin/main`.
+- Snapshot tracked-file count: `194`.
+- The snapshot includes the final parallel cancellation fix. `runParallelBatch`
+  retains scheduled promises and per-call abort controllers, fans out
+  cancellation, closes early consumers safely, awaits all scheduled tasks, and
+  prevents late persistence. Focused `test/s14-tools-integrations.test.ts`
+  coverage is 23 tests.
+- No runtime/source changes occur after this snapshot in this task. Only this
+  report is changed below.
+
+### Current Verification Matrix
+
+- `npm run check`: passed typecheck, ESLint, and Prettier.
+- `npm test`: 33 files and 367 tests passed.
+- `npm run smoke`: typecheck plus 33 files and 367 tests passed.
+- `npm run docs:smoke`: passed, 14 chapters, 124 npm commands, 194 tracked files.
+- `npm run s11`: passed Runtime tree/compaction, trust reload, transport,
+  parallel reads, usage, and Runtime audit markers; final audit count was 2.
+- `npm run s12`: passed temporary context, Skills, and noninteractive Trust.
+- `npm run s13`: passed resources, trust transitions, extension lifecycle, no-UI
+  fallback, and cleanup.
+- `npm run s14`: passed offline provider/auth, usage/cost, redacted telemetry,
+  JSON/RPC/SDK, parallel tools, fake MCP, and container policy.
+- `npm run fixture:test`: failed as expected with exit code 1; received
+  `hello,-typescript!-2026`, expected `hello-typescript-2026`.
+
+### Report-Only Release Commit
+
+- This report-only commit is created directly on the audit snapshot and is the
+  final local release commit before push. It advances the branch distance by
+  exactly one to `47` commits ahead of `origin/main`; tracked files remain `194`.
+- Its hash is returned with the task result rather than embedded in this file.
+  Embedding it would require another report commit and move `HEAD` again. The
+  stable identity is “the report-only commit immediately after audit snapshot
+  `d28f0ed11d9b4167f172cbeaf8fa37b6ef3535cf`.”
+- Manual-only boundaries remain real-provider, interactive TUI, Docker/OpenShell,
+  and external MCP smoke. No push was performed.
